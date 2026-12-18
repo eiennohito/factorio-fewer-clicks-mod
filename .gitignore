@@ -1,0 +1,19 @@
+# Build / archive outputs
+*.zip
+
+# Python / dev tool caches
+__pycache__/
+*.pyc
+
+# Image source files
+*.xcf
+*.psd
+
+# Editor & OS junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

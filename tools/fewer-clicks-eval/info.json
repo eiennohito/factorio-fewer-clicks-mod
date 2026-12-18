@@ -1,0 +1,11 @@
+{
+  "name": "fewer-clicks-eval",
+  "version": "0.1.0",
+  "title": "Fewer Clicks Evaluator (Dev)",
+  "author": "eiennohito",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1",
+    "fewer-clicks >= 0.1.0"
+  ]
+}
