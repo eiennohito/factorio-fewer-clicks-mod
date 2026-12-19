@@ -1,0 +1,623 @@
+-- Entity mutation actions for Fewer Clicks quick GUI (filters, conditions, chests, combinators, pipette).
+
+local entity_util = require("scripts.common.entity_util")
+local section_util = require("scripts.common.section_util")
+local value_spec = require("scripts.common.value_spec")
+local context_search = require("scripts.search.context_search")
+local entity_config = require("scripts.gui.entity_config")
+local condition_parser = require("scripts.gui.condition_parser")
+local condition_presets = require("scripts.gui.condition_presets")
+
+local M = {}
+
+function M.toggle_slot_filter(entity, etype, sig_name, quality)
+  local fcount = entity.filter_slot_count or 0
+  if fcount <= 0 then
+    return false
+  end
+
+  local q_active = entity_util.is_quality_mod_active()
+  local target_q = q_active and (quality or "normal") or "normal"
+  local found_idx = nil
+  local first_empty = nil
+  local remaining = 0
+  for i = 1, fcount do
+    local ok, raw = pcall(function() return entity.get_filter(i) end)
+    if not ok then
+      return false
+    end
+    local fname = entity_util.extract_filter_name(raw)
+    if fname then
+      local fq = entity_util.extract_filter_quality(raw)
+      if fname == sig_name and (not q_active or fq == target_q) and not found_idx then
+        found_idx = i
+      else
+        remaining = remaining + 1
+      end
+    elseif not first_empty then
+      first_empty = i
+    end
+  end
+
+  if found_idx then
+    entity.set_filter(found_idx, nil)
+    if etype == "inserter" and remaining == 0 then
+      entity.use_filters = false
+    end
+  elseif first_empty then
+    if etype == "inserter" then
+      entity.use_filters = true
+    end
+    entity.set_filter(first_empty, { name = sig_name, quality = target_q, comparator = "=" })
+  end
+  return true
+end
+
+function M.set_entity_condition(entity, mapping, cond_target, sig_type, sig_name, comparator, constant, quality)
+  local cb = entity.get_or_create_control_behavior()
+  if not (cb and cb.valid) then
+    return false
+  end
+  local sig = nil
+  if sig_name and sig_name ~= "" then
+    local stype = sig_type or "item"
+    sig = { type = stype, name = sig_name }
+    if entity_util.QUALITY_CAPABLE_SIG_TYPES[stype] and entity_util.is_quality_mod_active() and quality then
+      sig.quality = quality
+    end
+  end
+  local allow_logistic = sig ~= nil and (
+    sig.type == "item"
+    or (sig.type == "virtual" and (sig.name == "signal-anything" or sig.name == "signal-everything"))
+  )
+  if cond_target == "logistic" and (not allow_logistic or (mapping and mapping.condition_only)) then
+    return false
+  end
+  local ok = pcall(function()
+    if cond_target == "logistic" then
+      cb.connect_to_logistic_network = true
+      cb.logistic_condition = {
+        first_signal = sig,
+        comparator = comparator,
+        constant = constant,
+      }
+    else
+      if mapping and mapping.enable_field then
+        cb[mapping.enable_field] = true
+      elseif not (mapping and mapping.condition_only) then
+        cb.circuit_enable_disable = true
+      end
+      cb.circuit_condition = {
+        first_signal = sig,
+        comparator = comparator,
+        constant = constant,
+      }
+    end
+  end)
+  return ok
+end
+
+function M.clear_entity_condition(entity, mapping, cond_target)
+  local cb = entity.get_control_behavior()
+  if not (cb and cb.valid) then
+    return
+  end
+  pcall(function()
+    if cond_target == "logistic" and not (mapping and mapping.condition_only) then
+      cb.connect_to_logistic_network = false
+      cb.logistic_condition = nil
+    else
+      if mapping and mapping.enable_field then
+        cb[mapping.enable_field] = false
+      elseif not (mapping and mapping.condition_only) then
+        cb.circuit_enable_disable = false
+      end
+      cb.circuit_condition = nil
+    end
+  end)
+end
+
+function M.resolve_candidate_preset_action(entity, mapping, cond_target, sig_type, sig_name, selected_q, preset)
+  local target_sig, resolved_val = condition_presets.compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
+  if not cond_target then
+    return false
+  end
+  return M.set_entity_condition(
+    entity,
+    mapping,
+    cond_target,
+    target_sig.type,
+    target_sig.name,
+    preset.comparator,
+    resolved_val,
+    target_sig.quality
+  )
+end
+
+function M.copy_signal_to_condition(entity, mapping, cond_target, sig_type, sig_name, selected_q)
+  local on_off = entity_config.read_on_off_state(entity, mapping)
+  local existing = (cond_target == "logistic") and on_off.logistic_cond or on_off.circuit_cond
+  local comp = (existing and existing.comparator) or "<"
+  local const = (existing and existing.constant) or 0
+  return M.set_entity_condition(entity, mapping, cond_target, sig_type, sig_name, comp, const, selected_q)
+end
+
+function M.read_condition_snapshot(entity, etype, mapping, selected_q)
+  local state = entity_config.get_active_state(entity, etype, mapping, selected_q)
+  local cond = state.circuit_cond
+  local sig = cond and cond.first_signal or nil
+  return {
+    unit_number = entity.unit_number,
+    cond_target = state.cond_target,
+    enabled = state.circuit_enabled == true,
+    sig_type = sig and (sig.type or "item") or nil,
+    sig_name = sig and sig.name or nil,
+    sig_quality = sig and sig.quality or nil,
+    comparator = cond and condition_parser.canon_comparator(cond.comparator) or nil,
+    constant = (cond and cond.constant) or 0,
+  }
+end
+
+function M.update_open_cond_snapshot(player, entity, etype, mapping)
+  storage.open_cond_snapshots = storage.open_cond_snapshots or {}
+  if entity_config.supports_condition_ui(etype, mapping) then
+    storage.open_cond_snapshots[player.index] = M.read_condition_snapshot(
+      entity, etype, mapping, entity_util.get_player_quality(player)
+    )
+  else
+    storage.open_cond_snapshots[player.index] = nil
+  end
+end
+
+function M.capture_raw_condition_state(entity, mapping, cond_target)
+  local cb = entity.get_control_behavior()
+  if not (cb and cb.valid) then
+    return nil
+  end
+  local raw_cond = nil
+  local raw_enabled = false
+  pcall(function()
+    if cond_target == "logistic" and not (mapping and mapping.condition_only) then
+      raw_enabled = cb.connect_to_logistic_network == true
+      raw_cond = cb.logistic_condition
+    else
+      if mapping and mapping.enable_field then
+        raw_enabled = cb[mapping.enable_field] == true
+      elseif not (mapping and mapping.condition_only) then
+        raw_enabled = cb.circuit_enable_disable == true
+      end
+      raw_cond = cb.circuit_condition
+    end
+  end)
+  return { cond = raw_cond, enabled = raw_enabled }
+end
+
+function M.restore_raw_condition_state(rec)
+  if not (rec and rec.entity and rec.entity.valid) then
+    return
+  end
+  local cb = rec.entity.get_control_behavior()
+  if not (cb and cb.valid) then
+    return
+  end
+  pcall(function()
+    if rec.cond_target == "logistic" and not (rec.mapping and rec.mapping.condition_only) then
+      cb.connect_to_logistic_network = rec.prev_enabled == true
+      cb.logistic_condition = rec.prev_cond
+    else
+      if rec.mapping and rec.mapping.enable_field then
+        cb[rec.mapping.enable_field] = rec.prev_enabled == true
+      elseif not (rec.mapping and rec.mapping.condition_only) then
+        cb.circuit_enable_disable = rec.prev_enabled == true
+      end
+      cb.circuit_condition = rec.prev_cond
+    end
+  end)
+end
+
+function M.apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
+  local selected_q = entity_util.get_player_quality(player)
+  local state = entity_config.get_active_state(entity, etype, mapping, selected_q)
+  if not (state.is_connected and state.cond_target) then
+    return false
+  end
+  local target_sig, resolved_val = condition_presets.resolve_preset_target(preset, entity, etype, state, selected_q)
+  local ok = M.set_entity_condition(
+    entity,
+    mapping,
+    state.cond_target,
+    target_sig and target_sig.type or nil,
+    target_sig and target_sig.name or nil,
+    preset.comparator,
+    resolved_val,
+    target_sig and target_sig.quality or nil
+  )
+  M.update_open_cond_snapshot(player, entity, etype, mapping)
+  return ok
+end
+
+local function pick_condition_only(player, entity, etype, mapping, sig_type, sig_name, selected_q, is_left, is_right, event)
+  local on_off = entity_config.read_on_off_state(entity, mapping)
+  local target = on_off.cond_target
+  if not (on_off.is_connected and target) then
+    return
+  end
+  local bucket = entity_config.get_preset_bucket(etype, target)
+  if event.control and is_right then
+    M.clear_entity_condition(entity, mapping, target)
+  elseif is_left then
+    local preset = condition_presets.get_bound_preset(player.index, bucket, "a")
+    M.resolve_candidate_preset_action(entity, mapping, target, sig_type, sig_name, selected_q, preset)
+  elseif is_right then
+    if event.shift then
+      local preset = condition_presets.get_bound_preset(player.index, bucket, "b")
+      M.resolve_candidate_preset_action(entity, mapping, target, sig_type, sig_name, selected_q, preset)
+    else
+      M.copy_signal_to_condition(entity, mapping, target, sig_type, sig_name, selected_q)
+    end
+  end
+end
+
+local function pick_filter_and_condition(player, entity, etype, mapping, sig_name, selected_q, is_left, is_right, event)
+  local on_off = entity_config.read_on_off_state(entity, mapping)
+  local target = on_off.cond_target
+  if is_left and not event.shift and not event.control then
+    M.toggle_slot_filter(entity, etype, sig_name, selected_q)
+  elseif on_off.is_connected and target then
+    local bucket = entity_config.get_preset_bucket(etype, target)
+    if event.control and is_right then
+      M.clear_entity_condition(entity, mapping, target)
+    elseif event.shift and is_left then
+      local preset = condition_presets.get_bound_preset(player.index, bucket, "a")
+      M.resolve_candidate_preset_action(entity, mapping, target, "item", sig_name, selected_q, preset)
+    elseif is_right then
+      if event.shift then
+        local preset = condition_presets.get_bound_preset(player.index, bucket, "b")
+        M.resolve_candidate_preset_action(entity, mapping, target, "item", sig_name, selected_q, preset)
+      elseif not event.control then
+        M.copy_signal_to_condition(entity, mapping, target, "item", sig_name, selected_q)
+      end
+    end
+  end
+end
+
+local function pick_pump(player, entity, mapping, sig_name, selected_q, is_left, is_right, event)
+  local on_off = entity_config.read_on_off_state(entity, mapping)
+  local target = on_off.cond_target
+  if not on_off.is_connected or target == "logistic" then
+    if (entity.fluids_count or 0) >= 1 then
+      if is_left and not event.shift and not event.control then
+        pcall(function()
+          local cur = entity.get_fluid_filter(1)
+          if cur and cur.name == sig_name then
+            entity.set_fluid_filter(1, nil)
+          else
+            entity.set_fluid_filter(1, sig_name)
+          end
+        end)
+      elseif is_right and event.control then
+        pcall(function() entity.set_fluid_filter(1, nil) end)
+      end
+    end
+  else
+    local do_filter = player.mod_settings["fewer-clicks-pump-set-filter"].value
+    if event.control and is_right then
+      if (entity.fluids_count or 0) >= 1 then
+        pcall(function() entity.set_fluid_filter(1, nil) end)
+      end
+      M.clear_entity_condition(entity, mapping, "circuit")
+    elseif is_left then
+      if not event.shift and do_filter and (entity.fluids_count or 0) >= 1 then
+        pcall(function() entity.set_fluid_filter(1, sig_name) end)
+      end
+      local preset = condition_presets.get_bound_preset(player.index, "pump:circuit", "a")
+      M.resolve_candidate_preset_action(entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
+    elseif is_right then
+      local slot = event.shift and "b" or "a"
+      local preset = condition_presets.get_bound_preset(player.index, "pump:circuit", slot)
+      M.resolve_candidate_preset_action(entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
+    end
+  end
+end
+
+local function pick_splitter(entity, sig_name, selected_q, is_left)
+  if not is_left then
+    return
+  end
+  local cur_raw = entity.splitter_filter
+  local cur_name = entity_util.extract_filter_name(cur_raw)
+  local cur_q = entity_util.extract_filter_quality(cur_raw)
+  if cur_name == sig_name and (not entity_util.is_quality_mod_active() or cur_q == selected_q) then
+    entity.splitter_filter = nil
+  else
+    if entity.splitter_output_priority == "none" then
+      entity.splitter_output_priority = "left"
+    end
+    entity.splitter_filter = { name = sig_name, quality = selected_q, comparator = "=" }
+  end
+end
+
+local function pick_logistic_container(player, entity, sig_name, selected_q, is_left, is_right, event)
+  local sec = section_util.get_or_create_manual_section(entity)
+  if not sec then
+    return
+  end
+  if is_left then
+    local stack = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
+    local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, "item", sig_name, selected_q)
+    if event.shift then
+      local cur_min = (match_flt and match_flt.min) or 0
+      section_util.set_signal_slot(sec, match_idx or next_empty, "item", sig_name, cur_min + stack, match_flt and match_flt.max or nil, selected_q)
+    else
+      if match_idx then
+        pcall(function() sec.clear_slot(match_idx) end)
+      else
+        section_util.set_signal_slot(sec, next_empty, "item", sig_name, stack, nil, selected_q)
+      end
+    end
+  elseif is_right then
+    if event.shift then
+      local match_idx = section_util.find_signal_slot(sec, "item", sig_name, selected_q)
+      if match_idx then
+        pcall(function() sec.clear_slot(match_idx) end)
+      end
+    else
+      local radius = player.mod_settings["fewer-clicks-search-radius"].value
+      local recipe = context_search.find_recipe_for_item(entity, player.force, sig_name, radius)
+      if not recipe then
+        local proto = prototypes.item[sig_name]
+        local label = proto and proto.localised_name or sig_name
+        player.create_local_flying_text({
+          text = { "fewer-clicks.no-recipe-found", label },
+          create_at_cursor = true,
+        })
+      else
+        for _, ing in ipairs(recipe.ingredients) do
+          if ing.type == "item" and prototypes.item[ing.name] then
+            local ing_stack = prototypes.item[ing.name].stack_size or 50
+            local need = math.max(1, math.ceil(ing.amount or 1))
+            local add_qty = math.min(need, ing_stack)
+            local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, "item", ing.name, selected_q)
+            local cur_min = (match_flt and match_flt.min) or 0
+            section_util.set_signal_slot(
+              sec,
+              match_idx or next_empty,
+              "item",
+              ing.name,
+              cur_min + add_qty,
+              match_flt and match_flt.max or nil,
+              selected_q
+            )
+            context_search.record_recent(storage, player.index, "item", ing.name)
+          end
+        end
+      end
+    end
+  end
+end
+
+local function pick_constant_combinator(player, entity, sig_type, sig_name, selected_q, is_left, is_right, event)
+  local sec = section_util.get_or_create_combinator_section(entity)
+  if not sec then
+    return
+  end
+  local vals = value_spec.get_player_comb_values(player.index)
+  if is_left then
+    local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, sig_type, sig_name, selected_q)
+    if event.shift then
+      local cfg_spec = (vals[sig_type] and vals[sig_type].current) or { value = 0, stacks = false }
+      local cfg_val = value_spec.resolve_value_spec(cfg_spec, sig_type, sig_name)
+      value_spec.record_comb_value(player.index, sig_type, cfg_spec)
+      section_util.set_signal_slot(sec, match_idx or next_empty, sig_type, sig_name, cfg_val, nil, selected_q)
+    else
+      if match_idx and match_flt and (match_flt.min or 0) == 0 then
+        pcall(function() sec.clear_slot(match_idx) end)
+      elseif not match_idx then
+        section_util.set_signal_slot(sec, next_empty, sig_type, sig_name, 0, nil, selected_q)
+      end
+    end
+  elseif is_right then
+    local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
+    local recipe = context_search.find_recipe_for_signal(entity, player.force, sig_type, sig_name, radius, false)
+    if not recipe then
+      local proto = prototypes[sig_type] and prototypes[sig_type][sig_name]
+      local label = proto and proto.localised_name or sig_name
+      player.create_local_flying_text({
+        text = { "fewer-clicks.no-recipe-found", label },
+        create_at_cursor = true,
+      })
+    else
+      local recorded_kinds = {}
+      for _, ing in ipairs(recipe.ingredients) do
+        if (ing.type == "item" or ing.type == "fluid") and prototypes[ing.type] and prototypes[ing.type][ing.name] then
+          local midx, mflt, nempty = section_util.find_signal_slot(sec, ing.type, ing.name, selected_q)
+          if event.shift then
+            local ing_spec = (vals[ing.type] and vals[ing.type].current) or { value = 0, stacks = false }
+            local ing_val = value_spec.resolve_value_spec(ing_spec, ing.type, ing.name)
+            if not recorded_kinds[ing.type] then
+              recorded_kinds[ing.type] = true
+              value_spec.record_comb_value(player.index, ing.type, ing_spec)
+            end
+            if not midx or (mflt and (mflt.min or 0) == 0) then
+              section_util.set_signal_slot(sec, midx or nempty, ing.type, ing.name, ing_val, nil, selected_q)
+            end
+          else
+            if not midx then
+              section_util.set_signal_slot(sec, nempty, ing.type, ing.name, 0, nil, selected_q)
+            end
+          end
+          context_search.record_recent(storage, player.index, ing.type, ing.name)
+        end
+      end
+    end
+  end
+end
+
+local function pick_arithmetic_combinator(entity, sig_type, sig_name, selected_q, is_left, is_right, event)
+  local cb = entity.get_or_create_control_behavior()
+  if not (cb and cb.valid) then
+    return
+  end
+  local cur = cb.parameters or {}
+  local params = {
+    first_signal = cur.first_signal,
+    first_signal_networks = cur.first_signal_networks,
+    first_constant = cur.first_constant,
+    operation = cur.operation,
+    second_signal = cur.second_signal,
+    second_signal_networks = cur.second_signal_networks,
+    second_constant = cur.second_constant,
+    output_signal = cur.output_signal,
+  }
+  local sig = { type = sig_type, name = sig_name }
+  if sig_type == "item" and entity_util.is_quality_mod_active() and selected_q then
+    sig.quality = selected_q
+  end
+  if is_left then
+    params.first_signal = sig
+    if not params.output_signal then
+      params.output_signal = sig
+    end
+  elseif is_right then
+    if event.shift then
+      params.second_signal = sig
+    else
+      params.output_signal = sig
+    end
+  end
+  cb.parameters = params
+end
+
+local function pick_decider_combinator(entity, sig_type, sig_name, selected_q, is_left, is_right, event)
+  local cb = entity.get_or_create_control_behavior()
+  if not (cb and cb.valid) then
+    return
+  end
+  local cur = cb.parameters or {}
+  local sig = { type = sig_type, name = sig_name }
+  if sig_type == "item" and entity_util.is_quality_mod_active() and selected_q then
+    sig.quality = selected_q
+  end
+  if is_left then
+    local conds = cur.conditions or {}
+    if #conds == 1 and conds[1].first_signal == nil and conds[1].second_signal == nil then
+      local c1 = conds[1]
+      cb.set_condition(1, {
+        first_signal = sig,
+        second_signal = c1.second_signal,
+        constant = c1.constant or 0,
+        comparator = c1.comparator or ">",
+        compare_type = c1.compare_type,
+        first_signal_networks = c1.first_signal_networks,
+        second_signal_networks = c1.second_signal_networks,
+      })
+    else
+      cb.add_condition({ first_signal = sig, comparator = ">", constant = 0 })
+    end
+  elseif is_right then
+    local out = { signal = sig, copy_count_from_input = true }
+    if event.shift then
+      cb.add_else_output(out)
+    else
+      cb.add_output(out)
+    end
+  end
+end
+
+--- Dispatch a candidate icon click to the appropriate entity mutation handler.
+---@param player LuaPlayer
+---@param entity LuaEntity
+---@param etype string
+---@param mapping table
+---@param tags table
+---@param event EventData.on_gui_click
+function M.handle_pick(player, entity, etype, mapping, tags, event)
+  local sig_type = tags.sig_type
+  local sig_name = tags.sig_name
+  local selected_q = entity_util.get_player_quality(player)
+  local is_left = event.button == defines.mouse_button_type.left
+  local is_right = event.button == defines.mouse_button_type.right
+
+  if (mapping and mapping.generic)
+    or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and (entity.filter_slot_count or 0) <= 0)
+  then
+    pick_condition_only(player, entity, etype, mapping, sig_type, sig_name, selected_q, is_left, is_right, event)
+  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" then
+    pick_filter_and_condition(player, entity, etype, mapping, sig_name, selected_q, is_left, is_right, event)
+  elseif etype == "pump" then
+    pick_pump(player, entity, mapping, sig_name, selected_q, is_left, is_right, event)
+  elseif etype == "splitter" or etype == "lane-splitter" then
+    pick_splitter(entity, sig_name, selected_q, is_left)
+  elseif etype == "logistic-container" then
+    pick_logistic_container(player, entity, sig_name, selected_q, is_left, is_right, event)
+  elseif etype == "constant-combinator" then
+    pick_constant_combinator(player, entity, sig_type, sig_name, selected_q, is_left, is_right, event)
+  elseif etype == "arithmetic-combinator" then
+    pick_arithmetic_combinator(entity, sig_type, sig_name, selected_q, is_left, is_right, event)
+  elseif etype == "decider-combinator" then
+    pick_decider_combinator(entity, sig_type, sig_name, selected_q, is_left, is_right, event)
+  end
+
+  context_search.record_recent(storage, player.index, sig_type, sig_name)
+end
+
+--- Add missing nearby crafting-block ingredients to a constant combinator.
+---@param player LuaPlayer
+---@param entity LuaEntity
+---@param include_intermediates boolean
+---@param use_configured boolean
+function M.add_block_ingredients(player, entity, include_intermediates, use_configured)
+  local selected_q = entity_util.get_player_quality(player)
+  local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
+  local net_ing, all_ing = context_search.find_nearby_block_ingredients(entity, radius)
+  local list = include_intermediates and all_ing or net_ing
+  local vals = value_spec.get_player_comb_values(player.index)
+  local sec = section_util.get_or_create_combinator_section(entity)
+  if not (sec and list) then
+    return
+  end
+  local recorded_kinds = {}
+  for _, entry in ipairs(list) do
+    local target_val = 0
+    if use_configured then
+      local cfg_spec = (vals[entry.type] and vals[entry.type].current) or { value = 0, stacks = false }
+      target_val = value_spec.resolve_value_spec(cfg_spec, entry.type, entry.name)
+      if not recorded_kinds[entry.type] then
+        recorded_kinds[entry.type] = true
+        value_spec.record_comb_value(player.index, entry.type, cfg_spec)
+      end
+    end
+    local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, entry.type, entry.name, selected_q)
+    if not match_idx or (use_configured and match_flt and (match_flt.min or 0) == 0) then
+      section_util.set_signal_slot(sec, match_idx or next_empty, entry.type, entry.name, target_val, nil, selected_q)
+    end
+    context_search.record_recent(storage, player.index, entry.type, entry.name)
+  end
+end
+
+--- Pipette the currently hovered candidate signal into the player's cursor.
+---@param player LuaPlayer
+---@param hovered table
+function M.pipette_hovered(player, hovered)
+  local proto = prototypes[hovered.type] and prototypes[hovered.type][hovered.name]
+  if not proto then
+    return
+  end
+
+  if hovered.type == "fluid" then
+    pcall(function() player.pipette(proto, nil, true) end)
+  elseif hovered.type == "item" then
+    local q = entity_util.get_player_quality(player)
+    local ok, res = pcall(function() return player.pipette(proto, q, true) end)
+    if not (ok and res) then
+      pcall(function()
+        player.clear_cursor()
+        player.cursor_ghost = { name = hovered.name, quality = q }
+      end)
+    end
+  end
+
+  context_search.record_recent(storage, player.index, hovered.type, hovered.name)
+end
+
+return M

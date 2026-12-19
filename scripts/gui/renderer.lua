@@ -1,0 +1,474 @@
+-- Pure GUI construction, destruction, and in-place station section patching for Fewer Clicks.
+
+local entity_util = require("scripts.common.entity_util")
+local value_spec = require("scripts.common.value_spec")
+local context_search = require("scripts.search.context_search")
+local station_stacks = require("scripts.station.stacks")
+local reservoir_check = require("scripts.station.reservoir_check")
+local entity_config = require("scripts.gui.entity_config")
+local condition_presets = require("scripts.gui.condition_presets")
+local tooltips = require("scripts.gui.tooltips")
+
+local M = {}
+
+M.PANEL_NAME = "fewer_clicks_panel"
+M.STATION_STACKS_FLOW_NAME = "fewer_clicks_station_stacks_flow"
+M.STATION_STACKS_LABEL_NAME = "fewer_clicks_station_stacks"
+M.STATION_WARNING_LABEL_NAME = "fewer_clicks_station_warning"
+
+local function make_chip_button(parent, caption, tooltip, tags, toggled)
+  local btn = parent.add({
+    type = "button",
+    caption = caption,
+    tooltip = tooltip,
+    tags = tags,
+  })
+  btn.style.minimal_width = 28
+  btn.style.height = 24
+  btn.style.left_padding = 4
+  btn.style.right_padding = 4
+  btn.style.top_padding = 0
+  btn.style.bottom_padding = 0
+  if toggled then
+    btn.toggled = true
+  end
+  return btn
+end
+
+--- Destroy the helper panel and clear hover/focus references for `player`.
+---@param player LuaPlayer
+function M.destroy_panel(player)
+  if storage.hovered_signal then
+    storage.hovered_signal[player.index] = nil
+  end
+  if storage.focused_textfield then
+    storage.focused_textfield[player.index] = nil
+  end
+  local rel = player.gui.relative
+  local existing = rel[M.PANEL_NAME]
+  if existing and existing.valid then
+    existing.destroy()
+  end
+end
+
+--- Compute station stack summary, reservoir warning, and change signature for a constant combinator.
+---@param player LuaPlayer?
+---@param entity LuaEntity
+---@return table?, table?, string
+function M.compute_station_panel_state(player, entity)
+  local summary = station_stacks.analyze(entity)
+  local check_res = player and player.valid
+    and player.mod_settings["fewer-clicks-check-station-reservoirs"].value
+  local prob = check_res and reservoir_check.evaluate_combinator(entity) or nil
+  local sig = (summary and summary.signature or "")
+    .. "#"
+    .. reservoir_check.problem_signature(prob)
+  return summary, prob, sig
+end
+
+--- Patch the station stacks & warning labels in place when the panel layout still matches.
+---@param player LuaPlayer?
+---@param summary? table
+---@param prob? table
+---@return boolean
+function M.update_station_section(player, summary, prob)
+  if not (player and player.valid and (summary or prob)) then
+    return false
+  end
+  local frame = player.gui.relative[M.PANEL_NAME]
+  if not (frame and frame.valid) then
+    return false
+  end
+  local flow = frame[M.STATION_STACKS_FLOW_NAME]
+  if not (flow and flow.valid) then
+    return false
+  end
+  local lbl = flow[M.STATION_STACKS_LABEL_NAME]
+  local wlbl = flow[M.STATION_WARNING_LABEL_NAME]
+  if (summary ~= nil) ~= (lbl ~= nil and lbl.valid) then
+    return false
+  end
+  if (prob ~= nil) ~= (wlbl ~= nil and wlbl.valid) then
+    return false
+  end
+  if summary and lbl and lbl.valid then
+    lbl.caption = station_stacks.format_caption(summary)
+    lbl.tooltip = station_stacks.format_tooltip(summary)
+  end
+  if prob and wlbl and wlbl.valid then
+    wlbl.caption = reservoir_check.format_panel_warning(prob)
+    wlbl.tooltip = reservoir_check.build_alert_message(prob)
+  end
+  return true
+end
+
+local function render_quality_bar(frame, unlocked_qualities, selected_q)
+  if #unlocked_qualities <= 1 then
+    return
+  end
+  local q_flow = frame.add({ type = "flow", direction = "horizontal" })
+  q_flow.style.bottom_margin = 4
+  q_flow.style.horizontal_spacing = 2
+  for _, q in ipairs(unlocked_qualities) do
+    local sp = "quality/" .. q.name
+    if helpers.is_valid_sprite_path(sp) then
+      local qbtn = q_flow.add({
+        type = "sprite-button",
+        sprite = sp,
+        style = "slot_button",
+        tooltip = q.localised_name,
+        tags = { mod = "fewer-clicks", action = "set_quality", quality = q.name },
+      })
+      qbtn.style.size = 26
+      if q.name == selected_q then
+        qbtn.toggled = true
+      end
+    else
+      make_chip_button(
+        q_flow,
+        q.localised_name,
+        q.localised_name,
+        { mod = "fewer-clicks", action = "set_quality", quality = q.name },
+        q.name == selected_q
+      )
+    end
+  end
+end
+
+local function render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius)
+  if #candidates == 0 then
+    return
+  end
+  local deep = frame.add({
+    type = "frame",
+    style = "slot_button_deep_frame",
+    direction = "vertical",
+  })
+  local cols = math.min(4, math.max(1, #candidates))
+  local tbl = deep.add({
+    type = "table",
+    column_count = cols,
+    style = "slot_table",
+  })
+
+  local nearby_recipes = nil
+  local need_recipe_preview = (etype == "logistic-container" or etype == "constant-combinator")
+  if need_recipe_preview then
+    nearby_recipes = context_search.collect_nearby_recipes(entity, radius)
+  end
+
+  for _, cand in ipairs(candidates) do
+    local sig_key = cand.type .. "/" .. cand.name
+    local btn_style = "slot_button"
+    local is_toggled = false
+    local btn_number = nil
+
+    if etype == "constant-combinator" then
+      if state.active_signal_set[sig_key] then
+        local val = state.active_signals[sig_key] or 0
+        is_toggled = true
+        btn_number = val
+        btn_style = (val < 0) and "red_slot_button" or "slot_button"
+      end
+    elseif etype == "arithmetic-combinator" or etype == "decider-combinator" then
+      is_toggled = state.active_signal_set[sig_key] == true
+    elseif mapping.generic then
+      local is_circuit = active_sig ~= nil and (active_sig_name == cand.name) and ((active_sig.type or "item") == cand.type)
+      if is_circuit then
+        btn_style = "yellow_slot_button"
+        is_toggled = true
+      end
+    else
+      local is_filter = state.active_filters[cand.name] == true
+      local is_circuit = active_sig ~= nil and (active_sig_name == cand.name) and ((active_sig.type or "item") == cand.type)
+      btn_style = (is_circuit and not is_filter) and "yellow_slot_button" or "slot_button"
+      is_toggled = is_filter
+      local req_qty = state.active_requests and state.active_requests[cand.name] or nil
+      if req_qty and req_qty > 0 then
+        btn_number = req_qty
+      end
+    end
+
+    local recipe_preview = nil
+    local recipe_pending = nil
+    if need_recipe_preview then
+      local rec = context_search.find_recipe_fast(
+        nearby_recipes,
+        player.force,
+        cand.type,
+        cand.name,
+        etype == "logistic-container"
+      )
+      if rec then
+        recipe_preview = tooltips.format_recipe_preview(rec, etype, selected_q)
+      else
+        recipe_pending = true
+      end
+    end
+
+    local btn_tags = {
+      mod = "fewer-clicks",
+      action = "pick",
+      sig_type = cand.type,
+      sig_name = cand.name,
+    }
+    if recipe_pending then
+      btn_tags.recipe_pending = true
+    end
+    local btn = tbl.add({
+      type = "sprite-button",
+      sprite = sig_key,
+      style = btn_style,
+      number = btn_number,
+      raise_hover_events = true,
+      tooltip = tooltips.build_candidate_tooltip(player, etype, mapping, state, cand.type, cand.name, state.has_filter_slots, cand.reasons, selected_q, recipe_preview),
+      tags = btn_tags,
+    })
+    if is_toggled then
+      btn.toggled = true
+    end
+  end
+end
+
+local function render_combinator_controls(frame, player, entity, net_ing, all_ing, selected_q)
+  local vals = value_spec.get_player_comb_values(player.index)
+  local value_rows = {
+    { kind = "item", label_key = "fewer-clicks.label-item-value" },
+    { kind = "fluid", label_key = "fewer-clicks.label-fluid-value" },
+  }
+  for _, row_spec in ipairs(value_rows) do
+    local entry = vals[row_spec.kind]
+    local row = frame.add({ type = "flow", direction = "horizontal" })
+    row.style.top_margin = 4
+    row.style.vertical_align = "center"
+    row.style.horizontal_spacing = 4
+
+    local lbl = row.add({ type = "label", caption = { row_spec.label_key } })
+    lbl.style.minimal_width = 36
+
+    local tf = row.add({
+      type = "textfield",
+      text = value_spec.format_value_spec(entry.current, true),
+      lose_focus_on_confirm = true,
+      tooltip = { "fewer-clicks.tooltip-comb-val-input-" .. row_spec.kind },
+      tags = { mod = "fewer-clicks", action = "comb_val_input", kind = row_spec.kind },
+    })
+    tf.style.width = 74
+
+    if entry.history and #entry.history > 0 then
+      local hist_flow = frame.add({ type = "flow", direction = "horizontal" })
+      hist_flow.style.top_margin = 2
+      hist_flow.style.horizontal_spacing = 2
+      for _, hspec in ipairs(entry.history) do
+        local chip_tip
+        if hspec.stacks then
+          chip_tip = { "fewer-clicks.tooltip-comb-val-preset-stacks", value_spec.format_value_spec(hspec, true) }
+        else
+          chip_tip = { "fewer-clicks.tooltip-comb-val-preset", value_spec.format_si_number(hspec.value, true) }
+        end
+        make_chip_button(
+          hist_flow,
+          value_spec.format_value_spec(hspec, false),
+          chip_tip,
+          { mod = "fewer-clicks", action = "comb_val_preset", kind = row_spec.kind, val = hspec.value, stacks = hspec.stacks },
+          value_spec.val_specs_equal(entry.current, hspec)
+        )
+      end
+    end
+  end
+
+  if all_ing and #all_ing > 0 then
+    local ing_flow = frame.add({ type = "flow", direction = "horizontal" })
+    ing_flow.style.top_margin = 4
+    ing_flow.style.horizontal_spacing = 4
+    if net_ing and #net_ing > 0 then
+      make_chip_button(
+        ing_flow,
+        { "fewer-clicks.btn-block-inputs", tostring(#net_ing) },
+        tooltips.build_block_ingredients_tooltip(player, entity, net_ing, false, selected_q),
+        { mod = "fewer-clicks", action = "add_block_ingredients", include_intermediates = false },
+        false
+      )
+    end
+    if #all_ing > (net_ing and #net_ing or 0) then
+      make_chip_button(
+        ing_flow,
+        { "fewer-clicks.btn-all-ingredients", tostring(#all_ing) },
+        tooltips.build_block_ingredients_tooltip(player, entity, all_ing, true, selected_q),
+        { mod = "fewer-clicks", action = "add_block_ingredients", include_intermediates = true },
+        false
+      )
+    end
+  end
+end
+
+local function render_station_section(frame, station_summary, reservoir_prob)
+  if not (station_summary or reservoir_prob) then
+    return
+  end
+  local s_flow = frame.add({
+    type = "flow",
+    name = M.STATION_STACKS_FLOW_NAME,
+    direction = "vertical",
+  })
+  s_flow.style.top_margin = 4
+  local sep = s_flow.add({ type = "line", direction = "horizontal" })
+  sep.style.bottom_margin = 2
+  if station_summary then
+    local lbl = s_flow.add({
+      type = "label",
+      name = M.STATION_STACKS_LABEL_NAME,
+      style = "bold_label",
+      caption = station_stacks.format_caption(station_summary),
+      tooltip = station_stacks.format_tooltip(station_summary),
+    })
+    lbl.style.font_color = { 255, 230, 192 }
+  end
+  if reservoir_prob then
+    local wlbl = s_flow.add({
+      type = "label",
+      name = M.STATION_WARNING_LABEL_NAME,
+      style = "bold_label",
+      caption = reservoir_check.format_panel_warning(reservoir_prob),
+      tooltip = reservoir_check.build_alert_message(reservoir_prob),
+    })
+    wlbl.style.font_color = { 255, 115, 100 }
+  end
+end
+
+local function render_condition_bar(frame, player, entity, etype, state, selected_q)
+  local bucket = entity_config.get_preset_bucket(etype, state.cond_target)
+  local input_flow = frame.add({ type = "flow", direction = "horizontal" })
+  input_flow.style.top_margin = 4
+  input_flow.style.vertical_align = "center"
+
+  local tf = input_flow.add({
+    type = "textfield",
+    text = "",
+    icon_selector = true,
+    lose_focus_on_confirm = true,
+    tooltip = { "fewer-clicks.tooltip-cond-preset-input" },
+    tags = { mod = "fewer-clicks", action = "cond_preset_input", bucket = bucket },
+  })
+  tf.style.width = 164
+
+  local presets = condition_presets.get_player_cond_presets(player.index, bucket)
+  if #presets > 0 then
+    local cur_row = nil
+    local row_width = 0
+    local max_row_width = 168
+    for i, p in ipairs(presets) do
+      if not p.signal or entity_util.is_valid_signal(p.signal) then
+        local w = condition_presets.estimate_chip_width(p)
+        if not cur_row or (row_width > 0 and row_width + 2 + w > max_row_width) then
+          cur_row = frame.add({ type = "flow", direction = "horizontal" })
+          cur_row.style.top_margin = 2
+          cur_row.style.horizontal_spacing = 2
+          row_width = 0
+        else
+          row_width = row_width + 2
+        end
+        row_width = row_width + w
+
+        local target_sig, resolved_val = condition_presets.resolve_preset_target(p, entity, etype, state, selected_q)
+        make_chip_button(
+          cur_row,
+          condition_presets.format_cond_preset_caption(p),
+          condition_presets.build_cond_preset_tooltip(p, target_sig, resolved_val),
+          { mod = "fewer-clicks", action = "cond_preset_apply", bucket = bucket, index = i },
+          condition_presets.preset_matches_state(p, state, entity, etype, selected_q)
+        )
+      end
+    end
+  end
+end
+
+--- Render the relative helper GUI for `player` and `entity`.
+--- Does not mutate `open_station_combinators` or register tick handlers.
+---@param player LuaPlayer
+---@param entity LuaEntity?
+---@return { rendered: boolean, has_station: boolean, station_sig: string? }
+function M.render(player, entity)
+  M.destroy_panel(player)
+  if not (player and player.valid and entity and entity.valid) then
+    return { rendered = false, has_station = false, station_sig = nil }
+  end
+
+  local mapping, etype = entity_config.get_gui_mapping(entity)
+  if not mapping then
+    return { rendered = false, has_station = false, station_sig = nil }
+  end
+
+  local settings = player.mod_settings
+  local radius = settings["fewer-clicks-search-radius"].value --[[@as number]]
+  local max_count = settings["fewer-clicks-max-suggestions"].value --[[@as integer]]
+
+  local recent_tbl = storage.recent and storage.recent[player.index]
+  local recent_list
+  if mapping.mode == "both" then
+    recent_list = recent_tbl
+  else
+    recent_list = recent_tbl and recent_tbl[mapping.mode] or nil
+  end
+
+  local candidates = context_search.find_candidates(entity, mapping.mode, radius, max_count, recent_list)
+  local selected_q = entity_util.get_player_quality(player)
+  local unlocked_qualities = (mapping.mode ~= "fluid") and entity_util.get_unlocked_qualities(player) or {}
+  local state = entity_config.get_active_state(entity, etype, mapping, selected_q)
+  local active_sig = state.circuit_enabled and state.circuit_cond and state.circuit_cond.first_signal or nil
+  local active_sig_name = active_sig and active_sig.name or nil
+
+  local net_ing, all_ing = nil, nil
+  local station_summary = nil
+  local reservoir_prob = nil
+  local has_station = false
+  local station_sig = nil
+  if etype == "constant-combinator" then
+    net_ing, all_ing = context_search.find_nearby_block_ingredients(entity, radius)
+    station_summary, reservoir_prob, station_sig = M.compute_station_panel_state(player, entity)
+    has_station = (station_summary ~= nil or reservoir_prob ~= nil)
+  end
+
+  local can_cond_ui = entity_config.supports_condition_ui(etype, mapping)
+  local show_condition_bar = can_cond_ui and state.is_connected == true
+
+  if #candidates == 0
+    and not active_sig_name
+    and not show_condition_bar
+    and not next(state.active_filters)
+    and not next(state.active_signal_set)
+    and not (all_ing and #all_ing > 0)
+    and not station_summary
+    and not reservoir_prob
+  then
+    return { rendered = false, has_station = has_station, station_sig = station_sig }
+  end
+
+  local frame = player.gui.relative.add({
+    type = "frame",
+    name = M.PANEL_NAME,
+    direction = "vertical",
+    caption = { "fewer-clicks.gui-title" },
+    anchor = {
+      gui = mapping.gui,
+      position = defines.relative_gui_position.right,
+      ghost_mode = "both",
+    },
+  })
+
+  render_quality_bar(frame, unlocked_qualities, selected_q)
+  render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius)
+
+  if etype == "constant-combinator" then
+    render_combinator_controls(frame, player, entity, net_ing, all_ing, selected_q)
+    render_station_section(frame, station_summary, reservoir_prob)
+  end
+
+  if show_condition_bar then
+    render_condition_bar(frame, player, entity, etype, state, selected_q)
+  end
+
+  return { rendered = true, has_station = has_station, station_sig = station_sig }
+end
+
+return M

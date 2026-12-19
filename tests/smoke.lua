@@ -1,9 +1,13 @@
 -- Headless runtime smoke test suite for Fewer Clicks.
 -- Loaded only when `workspace-smoke-harness` is active (never shipped in release zips).
 
-local context_search = require("scripts.context_search")
-local quick_gui = require("scripts.quick_gui")
-local station_check = require("scripts.station_check")
+local entity_util = require("scripts.common.entity_util")
+local value_spec = require("scripts.common.value_spec")
+local context_search = require("scripts.search.context_search")
+local reservoir_check = require("scripts.station.reservoir_check")
+local condition_parser = require("scripts.gui.condition_parser")
+local condition_presets = require("scripts.gui.condition_presets")
+local controller = require("scripts.gui.controller")
 
 local function collect_elements(root, out)
   if not (root and root.valid) then
@@ -85,8 +89,8 @@ local function open_entity_gui(player, entity)
     gui_type = defines.gui_type.entity,
     entity = entity,
   }
-  quick_gui.on_gui_opened(ev)
-  station_check.on_gui_opened(ev)
+  controller.on_gui_opened(ev)
+  reservoir_check.on_gui_opened(ev)
 end
 
 local function close_entity_gui(player, entity)
@@ -97,8 +101,8 @@ local function close_entity_gui(player, entity)
     gui_type = defines.gui_type.entity,
     entity = entity,
   }
-  quick_gui.on_gui_closed(ev)
-  station_check.on_gui_closed(ev)
+  controller.on_gui_closed(ev)
+  reservoir_check.on_gui_closed(ev)
 end
 
 local function exercise_entity_gui(player, entity, stats, full_clicks)
@@ -120,7 +124,7 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
   local hovered = 0
   for _, el in ipairs(elems) do
     if el.valid and el.tags and el.tags.action == "pick" then
-      quick_gui.on_gui_hover({
+      controller.on_gui_hover({
         name = defines.events.on_gui_hover,
         tick = game.tick,
         player_index = player.index,
@@ -128,7 +132,7 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
       })
       stats.hovers = stats.hovers + 1
       if hovered == 0 and full_clicks then
-        quick_gui.on_pipette({
+        controller.on_pipette({
           name = 0 --[[@as defines.events]],
           input_name = "fewer-clicks-pipette",
           tick = game.tick,
@@ -139,7 +143,7 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
         })
         pcall(function() player.clear_cursor() end)
       end
-      quick_gui.on_gui_leave({
+      controller.on_gui_leave({
         name = defines.events.on_gui_leave,
         tick = game.tick,
         player_index = player.index,
@@ -165,7 +169,7 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
     for _, c in ipairs(combos) do
       local pick_el = find_first_action_el(player, "pick")
       if pick_el then
-        quick_gui.on_gui_click(make_click_event(player.index, pick_el, c[1], c[2], c[3]))
+        controller.on_gui_click(make_click_event(player.index, pick_el, c[1], c[2], c[3]))
         stats.clicks = stats.clicks + 1
       end
     end
@@ -181,7 +185,7 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
     for _, c in ipairs(chip_combos) do
       local chip = find_first_action_el(player, "cond_preset_apply")
       if chip then
-        quick_gui.on_gui_click(make_click_event(player.index, chip, c[1], c[2], c[3]))
+        controller.on_gui_click(make_click_event(player.index, chip, c[1], c[2], c[3]))
         stats.clicks = stats.clicks + 1
       end
     end
@@ -189,12 +193,12 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
     -- Exercise block ingredients and value preset buttons if present.
     local block_btn = find_first_action_el(player, "add_block_ingredients")
     if block_btn then
-      quick_gui.on_gui_click(make_click_event(player.index, block_btn, defines.mouse_button_type.left, false, false))
+      controller.on_gui_click(make_click_event(player.index, block_btn, defines.mouse_button_type.left, false, false))
       stats.clicks = stats.clicks + 1
     end
     local val_btn = find_first_action_el(player, "comb_val_preset")
     if val_btn then
-      quick_gui.on_gui_click(make_click_event(player.index, val_btn, defines.mouse_button_type.left, false, false))
+      controller.on_gui_click(make_click_event(player.index, val_btn, defines.mouse_button_type.left, false, false))
       stats.clicks = stats.clicks + 1
     end
 
@@ -206,15 +210,15 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
         break
       end
       inp.text = txt
-      quick_gui.on_gui_click(make_click_event(player.index, inp, defines.mouse_button_type.left, false, false))
-      quick_gui.on_gui_text_changed({
+      controller.on_gui_click(make_click_event(player.index, inp, defines.mouse_button_type.left, false, false))
+      controller.on_gui_text_changed({
         name = defines.events.on_gui_text_changed,
         tick = game.tick,
         player_index = player.index,
         element = inp,
         text = txt,
       })
-      quick_gui.on_gui_confirmed({
+      controller.on_gui_confirmed({
         name = defines.events.on_gui_confirmed,
         tick = game.tick,
         player_index = player.index,
@@ -233,15 +237,15 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
         break
       end
       inp.text = txt
-      quick_gui.on_gui_click(make_click_event(player.index, inp, defines.mouse_button_type.left, false, false))
-      quick_gui.on_gui_text_changed({
+      controller.on_gui_click(make_click_event(player.index, inp, defines.mouse_button_type.left, false, false))
+      controller.on_gui_text_changed({
         name = defines.events.on_gui_text_changed,
         tick = game.tick,
         player_index = player.index,
         element = inp,
         text = txt,
       })
-      quick_gui.on_confirm_gui({
+      controller.on_confirm_gui({
         name = 0 --[[@as defines.events]],
         input_name = "fewer-clicks-confirm-gui",
         tick = game.tick,
@@ -416,7 +420,7 @@ local function run_synthetic_suite(stats)
   if comb and comb.valid then
     local net_ing, all_ing = context_search.find_nearby_block_ingredients(comb, 24)
     assert(type(net_ing) == "table" and type(all_ing) == "table", "block ingredients failed")
-    station_check.evaluate_combinator(comb)
+    reservoir_check.evaluate_combinator(comb)
     stats.station_checks = stats.station_checks + 1
   end
   if prototypes.item["iron-gear-wheel"] then
@@ -447,7 +451,7 @@ local function run_save_sweep(stats)
   local combs = nauvis.find_entities_filtered({ type = "constant-combinator", limit = 50 })
   for _, comb in ipairs(combs) do
     if comb.valid then
-      station_check.evaluate_combinator(comb)
+      reservoir_check.evaluate_combinator(comb)
       comb_count = comb_count + 1
       stats.station_checks = stats.station_checks + 1
     end
@@ -493,6 +497,136 @@ local function run_save_sweep(stats)
   stats.save_combs = comb_count
 end
 
+local function run_unit_checks()
+  -- common.value_spec: parse & format
+  local v1 = value_spec.parse_value_spec("-50k", false)
+  assert(v1 and v1.value == -50000 and not v1.stacks, "parse -50k failed")
+  assert(value_spec.format_value_spec(v1, true) == "-50k", "format -50k failed")
+
+  local v2 = value_spec.parse_value_spec("-10x", true)
+  assert(v2 and v2.value == -10 and v2.stacks, "parse -10x failed")
+  assert(value_spec.format_value_spec(v2, true) == "-10x", "format -10x failed")
+  assert(value_spec.parse_value_spec("-10x", false) == nil, "stacks should be rejected when disallowed")
+
+  local v3 = value_spec.parse_value_spec("1.5M", false)
+  assert(v3 and v3.value == 1500000 and not v3.stacks, "parse 1.5M failed")
+  assert(value_spec.format_si_number(1500000, true) == "1.5M", "format 1.5M failed")
+
+  local v0 = value_spec.parse_value_spec("0", false)
+  assert(v0 and v0.value == 0 and value_spec.format_si_number(0, false) == "0", "parse/format 0 failed")
+  assert(value_spec.parse_value_spec("", true) == nil, "empty value should fail")
+  assert(value_spec.parse_value_spec("abc", true) == nil, "garbage value should fail")
+
+  -- gui.condition_parser: parse_condition_preset
+  local p1 = condition_parser.parse_condition_preset("<1x", true)
+  assert(p1 and p1.signal == nil and p1.comparator == "<" and p1.value == 1 and p1.stacks, "parse <1x failed")
+
+  local p2 = condition_parser.parse_condition_preset(">=2", true)
+  assert(p2 and p2.signal == nil and p2.comparator == "≥" and p2.value == 2 and not p2.stacks, "parse >=2 failed")
+
+  local p3 = condition_parser.parse_condition_preset("any<2x", true)
+  assert(p3 and p3.signal and p3.signal.name == "signal-anything" and p3.comparator == "<" and p3.value == 2 and p3.stacks, "parse any<2x failed")
+
+  local p4 = condition_parser.parse_condition_preset("all>0", true)
+  assert(p4 and p4.signal and p4.signal.name == "signal-everything" and p4.comparator == ">" and p4.value == 0 and not p4.stacks, "parse all>0 failed")
+
+  local p5 = condition_parser.parse_condition_preset("[signal-check]>=1", true)
+  assert(p5 and p5.signal and p5.signal.name == "signal-check" and p5.comparator == "≥" and p5.value == 1 and not p5.stacks, "parse [signal-check]>=1 failed")
+
+  assert(condition_parser.parse_condition_preset("", true) == nil, "empty preset should fail")
+  assert(condition_parser.parse_condition_preset("invalid", true) == nil, "invalid preset should fail")
+  assert(condition_parser.parse_condition_preset("[no-such-signal]>=1", true) == nil, "unknown signal preset should fail")
+
+  -- gui.condition_presets: seeding, recording, pinning, locking, removal protection, and LRU eviction
+  local test_pidx = 65535
+  local test_bucket = "fc_unit_test:circuit"
+  storage.condition_presets = storage.condition_presets or {}
+  local prev_player_presets = storage.condition_presets[test_pidx]
+  storage.condition_presets[test_pidx] = nil
+
+  local ok_p, err_p = pcall(function()
+    local seeded = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
+    assert(#seeded == 2 and seeded[1].pin_a and seeded[2].pin_b, "seeded invariants failed")
+
+    condition_presets.record_cond_preset(test_pidx, test_bucket, { signal = nil, comparator = "=", value = 5, stacks = false })
+    local list = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
+    assert(list[1].comparator == "=" and list[1].value == 5, "record preset did not prepend")
+
+    -- Lock index 1 and ensure remove_cond_preset refuses locked preset.
+    condition_presets.toggle_preset_lock(test_pidx, test_bucket, 1)
+    list = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
+    assert(list[1].locked == true, "toggle_preset_lock failed")
+    assert(condition_presets.remove_cond_preset(test_pidx, test_bucket, 1) == false, "locked preset must not be removable")
+
+    -- Pinned presets must not be removable.
+    local pin_a_idx = nil
+    for i, item in ipairs(list) do
+      if item.pin_a then
+        pin_a_idx = i
+        break
+      end
+    end
+    assert(pin_a_idx and condition_presets.remove_cond_preset(test_pidx, test_bucket, pin_a_idx) == false, "pinned preset must not be removable")
+
+    -- Push enough unlocked presets to trigger LRU eviction (> DEFAULT_MAX_PRESETS = 6).
+    for v = 10, 20 do
+      condition_presets.record_cond_preset(test_pidx, test_bucket, { signal = nil, comparator = ">", value = v, stacks = false })
+    end
+    local after = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
+    assert(#after == value_spec.DEFAULT_MAX_PRESETS, "LRU eviction did not cap at DEFAULT_MAX_PRESETS")
+    local has_locked = false
+    local has_a = false
+    local has_b = false
+    for _, item in ipairs(after) do
+      if item.comparator == "=" and item.value == 5 and item.locked then
+        has_locked = true
+      end
+      if item.pin_a then
+        has_a = true
+      end
+      if item.pin_b then
+        has_b = true
+      end
+    end
+    assert(has_locked and has_a and has_b, "LRU eviction dropped locked or pinned preset")
+
+    -- Unlock and remove an unlocked, unpinned preset.
+    local unlock_idx = nil
+    for i, item in ipairs(after) do
+      if item.comparator == "=" and item.value == 5 then
+        unlock_idx = i
+        break
+      end
+    end
+    assert(unlock_idx ~= nil, "locked preset missing")
+    condition_presets.toggle_preset_lock(test_pidx, test_bucket, unlock_idx)
+    assert(condition_presets.remove_cond_preset(test_pidx, test_bucket, unlock_idx) == true, "unlocked unpinned preset should be removable")
+
+    -- Bind slot A to index 1.
+    condition_presets.bind_preset_slot(test_pidx, test_bucket, 1, "a")
+    after = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
+    assert(condition_presets.cond_presets_equal(condition_presets.get_bound_preset(test_pidx, test_bucket, "a"), after[1]), "bind_preset_slot A failed")
+  end)
+
+  storage.condition_presets[test_pidx] = prev_player_presets
+  if not ok_p then
+    error(err_p)
+  end
+
+  -- common.entity_util: join_lines_chunked (0, 1, 7, 15 lines)
+  assert(entity_util.join_lines_chunked({}) == "", "join_lines_chunked empty failed")
+  assert(entity_util.join_lines_chunked({ "only" }) == "only", "join_lines_chunked single failed")
+  local l7 = { "1", "2", "3", "4", "5", "6", "7" }
+  local j7 = entity_util.join_lines_chunked(l7)
+  assert(type(j7) == "table" and j7[1] == "", "join_lines_chunked 7 expected tuple")
+  local l15 = {}
+  for i = 1, 15 do
+    l15[i] = "line" .. tostring(i)
+  end
+  local j15 = entity_util.join_lines_chunked(l15)
+  assert(type(j15) == "table" and j15[1] == "" and #j15 <= 20, "join_lines_chunked 15 exceeded tuple limit")
+end
+
 local function run_smoke()
   local stats = {
     context_queries = 0,
@@ -510,6 +644,7 @@ local function run_smoke()
   local prev_opened = (player and player.valid) and player.opened or nil
 
   local ok, err = pcall(function()
+    run_unit_checks()
     run_synthetic_suite(stats)
     run_save_sweep(stats)
   end)

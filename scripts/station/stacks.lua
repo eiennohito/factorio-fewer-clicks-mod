@@ -1,49 +1,17 @@
 -- Station request stack calculator for constant combinators wired to
 -- Cybersyn 2, Cybersyn 1, or LTN station combinators.
 
+local entity_util = require("scripts.common.entity_util")
+local wire_util = require("scripts.common.wire_util")
+local hubs = require("scripts.station.hubs")
+
 local M = {}
 
 local MAX_BFS_NODES = 256
 local MAX_TOOLTIP_ITEMS = 12
 
-local WIRE_INFOS = {
-  { id = defines.wire_connector_id.circuit_red, color = "red" },
-  { id = defines.wire_connector_id.circuit_green, color = "green" },
-}
-
-local HUB_ENTITY_NAMES = {
-  ["cybersyn2-combinator"] = true,
-  ["cybersyn-combinator"] = true,
-  ["logistic-train-stop-input"] = true,
-}
-
-local CS1_STATION_OPS = {
-  ["*"] = true,
-  ["/"] = true,
-  ["^"] = true,
-  ["<<"] = true,
-}
-
-local function effective_type(entity)
-  if entity.type == "entity-ghost" then
-    return entity.ghost_type
-  end
-  return entity.type
-end
-
-local function effective_name(entity)
-  if entity.type == "entity-ghost" then
-    return entity.ghost_name
-  end
-  return entity.name
-end
-
-local function entity_key(entity)
-  return entity.unit_number or tostring(entity)
-end
-
 local function walk_wire(start_entity, wire_connector_id)
-  local hubs = {}
+  local found_hubs = {}
   local other_combs = {}
   local seen_hubs = {}
   local seen_combs = {}
@@ -52,147 +20,26 @@ local function walk_wire(start_entity, wire_connector_id)
     return start_entity.get_wire_connector(wire_connector_id, false)
   end)
   if not (ok_conn and start_conn and start_conn.valid) then
-    return hubs, other_combs
+    return found_hubs, other_combs
   end
 
-  local net_id = start_conn.network_id
-  if not net_id or net_id == 0 then
-    return hubs, other_combs
-  end
-
-  local visited = {}
-  local queue = { start_conn }
-  local head = 1
-  local count = 0
-
-  while head <= #queue and count < MAX_BFS_NODES do
-    local conn = queue[head]
-    head = head + 1
-    if conn and conn.valid and conn.owner and conn.owner.valid then
-      local owner = conn.owner
-      local okey = entity_key(owner)
-      local nkey = tostring(okey) .. ":" .. tostring(conn.wire_connector_id)
-      if not visited[nkey] then
-        visited[nkey] = true
-        count = count + 1
-
-        if owner ~= start_entity then
-          local ename = effective_name(owner)
-          if HUB_ENTITY_NAMES[ename] and not seen_hubs[okey] then
-            seen_hubs[okey] = true
-            hubs[#hubs + 1] = { entity = owner, name = ename }
-          elseif effective_type(owner) == "constant-combinator" and not seen_combs[okey] then
-            seen_combs[okey] = true
-            other_combs[#other_combs + 1] = owner
-          end
-        end
-
-        local conns = conn.connections
-        if conns then
-          for _, edge in ipairs(conns) do
-            local target = edge.target
-            if target and target.valid and target.network_id == net_id then
-              queue[#queue + 1] = target
-            end
-          end
-        end
+  local nodes = wire_util.walk_network(start_conn, MAX_BFS_NODES) --[[@as LuaWireConnector[] ]]
+  for _, conn in ipairs(nodes) do
+    local owner = conn.owner
+    if owner and owner.valid and owner ~= start_entity then
+      local okey = entity_util.entity_key(owner)
+      local ename = entity_util.effective_name(owner)
+      if hubs.HUB_ENTITY_NAMES[ename] and not seen_hubs[okey] then
+        seen_hubs[okey] = true
+        found_hubs[#found_hubs + 1] = { entity = owner, name = ename }
+      elseif entity_util.effective_type(owner) == "constant-combinator" and not seen_combs[okey] then
+        seen_combs[okey] = true
+        other_combs[#other_combs + 1] = owner
       end
     end
   end
 
-  return hubs, other_combs
-end
-
-local function read_cs2_tags(hub_ent)
-  if hub_ent.type == "entity-ghost" then
-    return hub_ent.tags or {}
-  end
-  local things_if = remote.interfaces["things"]
-  if things_if and things_if["get"] then
-    local ok, err, summary = pcall(remote.call, "things", "get", hub_ent)
-    if ok and err == nil and summary and summary.tags then
-      return summary.tags
-    end
-  end
-  return {}
-end
-
-local function inspect_hub(hub_ent, hub_name, wire_color)
-  if hub_name == "cybersyn2-combinator" then
-    local tags = read_cs2_tags(hub_ent)
-    local mode = tags.mode or "station"
-    local order_flags = (type(tags.order_flags) == "number") and tags.order_flags or 3
-    local primary_wire = tags.primary_wire or "red"
-    local pr = (type(tags.pr) == "number") and tags.pr or 0
-
-    if mode == "station" then
-      local order_wire = (primary_wire == "red") and "green" or "red"
-      if wire_color ~= order_wire then
-        return nil
-      end
-      return {
-        mod_id = "cs2",
-        hub_role = "station",
-        wire_color = wire_color,
-        is_stacked = bit32.extract(order_flags, 0, 1) ~= 0,
-        provide_only = (pr == 1),
-        priority = 1,
-        role_rank = 1,
-      }
-    elseif mode == "inventory" then
-      local bit_idx = (wire_color == "green") and 1 or 0
-      return {
-        mod_id = "cs2",
-        hub_role = "inventory",
-        wire_color = wire_color,
-        is_stacked = bit32.extract(order_flags, bit_idx, 1) ~= 0,
-        provide_only = false,
-        priority = 1,
-        role_rank = 2,
-      }
-    end
-    return nil
-  elseif hub_name == "cybersyn-combinator" then
-    local ok_cb, cb = pcall(function() return hub_ent.get_control_behavior() end)
-    local params = (ok_cb and cb and cb.valid) and cb.parameters or nil
-    local op = params and params.operation or nil
-
-    if op == nil or CS1_STATION_OPS[op] then
-      local bits = (params and type(params.second_constant) == "number") and params.second_constant or 0
-      local is_pr_state = bit32.extract(bits, 0, 2)
-      return {
-        mod_id = "cs1",
-        hub_role = "station",
-        wire_color = wire_color,
-        is_stacked = false,
-        provide_only = (is_pr_state == 1),
-        priority = 2,
-        role_rank = 1,
-      }
-    elseif op == "AND" or op == "OR" then
-      return {
-        mod_id = "cs1",
-        hub_role = "secondary_inventory",
-        wire_color = wire_color,
-        is_stacked = false,
-        provide_only = false,
-        priority = 2,
-        role_rank = 2,
-      }
-    end
-    return nil
-  elseif hub_name == "logistic-train-stop-input" then
-    return {
-      mod_id = "ltn",
-      hub_role = "station",
-      wire_color = wire_color,
-      is_stacked = false,
-      provide_only = false,
-      priority = 3,
-      role_rank = 1,
-    }
-  end
-  return nil
+  return found_hubs, other_combs
 end
 
 local function is_better_match(cand, best)
@@ -213,10 +60,7 @@ end
 
 local function aggregate_combinator_signals(entity)
   local ok_cb, cb = pcall(function() return entity.get_control_behavior() end)
-  if not ok_cb then
-    return true, {}, 0
-  end
-  if not cb then
+  if not ok_cb or not cb then
     return true, {}, 0
   end
   if not cb.valid then
@@ -314,22 +158,24 @@ end
 
 --- Analyze a constant-combinator connected to a Cybersyn 2 / Cybersyn 1 / LTN hub.
 --- Returns a summary table, or nil if not a constant-combinator wired to a matching hub.
+---@param combinator LuaEntity?
+---@return table?
 function M.analyze(combinator)
   if not (combinator and combinator.valid) then
     return nil
   end
-  if effective_type(combinator) ~= "constant-combinator" then
+  if entity_util.effective_type(combinator) ~= "constant-combinator" then
     return nil
   end
 
   local best = nil
   local other_combs_by_wire = {}
 
-  for _, winfo in ipairs(WIRE_INFOS) do
-    local hubs, other_combs = walk_wire(combinator, winfo.id)
+  for _, winfo in ipairs(wire_util.COMBINATOR_WIRE_INFOS) do
+    local found_hubs, other_combs = walk_wire(combinator, winfo.id)
     other_combs_by_wire[winfo.color] = other_combs
-    for _, h in ipairs(hubs) do
-      local match = inspect_hub(h.entity, h.name, winfo.color)
+    for _, h in ipairs(found_hubs) do
+      local match = hubs.inspect_stack_hub(h.entity, h.name, winfo.color)
       if match and is_better_match(match, best) then
         best = match
       end
@@ -416,47 +262,6 @@ function M.format_caption(summary)
   return { "fewer-clicks.station-stacks-caption", count_part }
 end
 
-local function join_lines_chunked(lines)
-  if #lines == 0 then
-    return ""
-  end
-  if #lines == 1 then
-    return lines[1]
-  end
-  local chunks = {}
-  local i = 1
-  while i <= #lines do
-    local chunk = { "" }
-    local stop = math.min(#lines, i + 5)
-    for j = i, stop do
-      if j > i then
-        chunk[#chunk + 1] = "\n"
-      end
-      chunk[#chunk + 1] = lines[j]
-    end
-    chunks[#chunks + 1] = chunk
-    i = stop + 1
-  end
-  while #chunks > 1 do
-    local next_chunks = {}
-    local k = 1
-    while k <= #chunks do
-      local merged = { "" }
-      local stop = math.min(#chunks, k + 5)
-      for m = k, stop do
-        if m > k then
-          merged[#merged + 1] = "\n"
-        end
-        merged[#merged + 1] = chunks[m]
-      end
-      next_chunks[#next_chunks + 1] = merged
-      k = stop + 1
-    end
-    chunks = next_chunks
-  end
-  return chunks[1]
-end
-
 local function format_exact(val)
   return string.format("%.1f", val)
 end
@@ -540,7 +345,7 @@ function M.format_tooltip(summary)
     end
   end
 
-  return join_lines_chunked(lines)
+  return entity_util.join_lines_chunked(lines)
 end
 
 return M
