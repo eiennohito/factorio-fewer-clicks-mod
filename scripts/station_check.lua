@@ -334,11 +334,13 @@ local function find_inventory_connectors(combinator)
 end
 
 --- Extract active fluid requests and check the multi-section positive-signal failsafe.
+---@param entity LuaEntity?
+---@return table<string, number>, table<string, boolean>
 function M.analyze_combinator_fluids(entity)
   if not (entity and entity.valid and entity.type == "constant-combinator") then
     return {}, {}
   end
-  local cb = entity.get_control_behavior()
+  local cb = entity.get_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
   if not (cb and cb.valid and cb.enabled) then
     return {}, {}
   end
@@ -397,6 +399,8 @@ function M.analyze_combinator_fluids(entity)
 end
 
 --- Evaluate a station request combinator and return the first reservoir wiring problem, or nil.
+---@param combinator LuaEntity?
+---@return table?
 function M.evaluate_combinator(combinator)
   local requests = M.analyze_combinator_fluids(combinator)
   if next(requests) == nil then
@@ -618,6 +622,7 @@ function M.sync_tick_handler()
   end
 end
 
+---@param event EventData.on_gui_opened
 function M.on_gui_opened(event)
   local player = game.get_player(event.player_index)
   if not (player and player.valid) then
@@ -642,6 +647,7 @@ function M.on_gui_opened(event)
   }
 end
 
+---@param event EventData.on_gui_closed
 function M.on_gui_closed(event)
   local player = game.get_player(event.player_index)
   if not (player and player.valid) then
@@ -677,6 +683,9 @@ function M.on_gui_closed(event)
 
   storage.active_station_alerts = storage.active_station_alerts or {}
   local unit_id = entity.unit_number
+  if not unit_id then
+    return
+  end
 
   if increased then
     local prob = M.evaluate_combinator(entity)

@@ -39,53 +39,65 @@ script.on_load(function()
   quick_gui.sync_tick_handler()
 end)
 
-script.on_event(defines.events.on_gui_opened, function(event)
+script.on_event(defines.events.on_gui_opened, ---@param event EventData.on_gui_opened
+function(event)
   quick_gui.on_gui_opened(event)
   station_check.on_gui_opened(event)
 end)
 
-script.on_event(defines.events.on_gui_closed, function(event)
+script.on_event(defines.events.on_gui_closed, ---@param event EventData.on_gui_closed
+function(event)
   quick_gui.on_gui_closed(event)
   station_check.on_gui_closed(event)
 end)
 
-script.on_event(defines.events.on_gui_click, function(event)
+script.on_event(defines.events.on_gui_click, ---@param event EventData.on_gui_click
+function(event)
   quick_gui.on_gui_click(event)
 end)
 
-script.on_event(defines.events.on_gui_text_changed, function(event)
+script.on_event(defines.events.on_gui_text_changed, ---@param event EventData.on_gui_text_changed
+function(event)
   quick_gui.on_gui_text_changed(event)
 end)
 
-script.on_event(defines.events.on_gui_confirmed, function(event)
+script.on_event(defines.events.on_gui_confirmed, ---@param event EventData.on_gui_confirmed
+function(event)
   quick_gui.on_gui_confirmed(event)
 end)
 
-script.on_event(defines.events.on_gui_hover, function(event)
+script.on_event(defines.events.on_gui_hover, ---@param event EventData.on_gui_hover
+function(event)
   quick_gui.on_gui_hover(event)
 end)
 
-script.on_event(defines.events.on_gui_leave, function(event)
+script.on_event(defines.events.on_gui_leave, ---@param event EventData.on_gui_leave
+function(event)
   quick_gui.on_gui_leave(event)
 end)
 
-script.on_event(defines.events.on_entity_logistic_slot_changed, function(event)
+script.on_event(defines.events.on_entity_logistic_slot_changed, ---@param event EventData.on_entity_logistic_slot_changed
+function(event)
   quick_gui.on_entity_logistic_slot_changed(event)
 end)
 
-script.on_event("fewer-clicks-pipette", function(event)
+script.on_event("fewer-clicks-pipette", ---@param event CustomInputEvent
+function(event)
   quick_gui.on_pipette(event)
 end)
 
-script.on_event("fewer-clicks-confirm-gui", function(event)
+script.on_event("fewer-clicks-confirm-gui", ---@param event CustomInputEvent
+function(event)
   quick_gui.on_confirm_gui(event)
 end)
 
-script.on_event("fewer-clicks-cancel-gui", function(event)
+script.on_event("fewer-clicks-cancel-gui", ---@param event CustomInputEvent
+function(event)
   quick_gui.on_cancel_gui(event)
 end)
 
-script.on_event(defines.events.on_player_removed, function(event)
+script.on_event(defines.events.on_player_removed, ---@param event EventData.on_player_removed
+function(event)
   local idx = event.player_index
   if storage.recent then
     storage.recent[idx] = nil
@@ -141,10 +153,20 @@ script.on_event(defines.events.on_player_removed, function(event)
 end)
 
 remote.add_interface("fewer-clicks", {
+  ---@param entity LuaEntity
+  ---@param mode "item"|"fluid"|"both"
+  ---@param radius? number
+  ---@param max_count? integer
+  ---@param opts? table
   find_candidates = function(entity, mode, radius, max_count, opts)
     return context_search.find_candidates(entity, mode, radius, max_count, nil, opts)
   end,
+  ---@param entity LuaEntity
   evaluate_station = function(entity)
     return station_check.evaluate_combinator(entity)
   end,
 })
+
+if script.active_mods["workspace-smoke-harness"] then
+  require("tests.smoke")
+end

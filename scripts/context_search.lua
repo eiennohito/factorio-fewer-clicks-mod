@@ -166,10 +166,10 @@ local DIRECT_NEIGHBOR_BOTH_TYPES = {
 local INV_IDS_TO_INSPECT = {
   defines.inventory.chest,
   defines.inventory.cargo_wagon,
-  defines.inventory.assembling_machine_input,
-  defines.inventory.assembling_machine_output,
-  defines.inventory.furnace_source,
-  defines.inventory.furnace_result,
+  defines.inventory.crafter_input,
+  defines.inventory.crafter_output,
+  defines.inventory.fuel,
+  defines.inventory.burnt_result,
 }
 
 local BELT_TYPES = {
@@ -244,6 +244,9 @@ function M.record_recent(storage_tbl, player_index, sig_type, sig_name)
 end
 
 --- Record all ingredients and products of a crafting machine's recipe into recent history.
+---@param storage_tbl table
+---@param player_index uint
+---@param entity LuaEntity?
 function M.record_machine_recipe(storage_tbl, player_index, entity)
   if not (entity and entity.valid) then
     return
@@ -663,7 +666,7 @@ local function extract_from_circuit_wires(ent, mode, max_count, add, has_candida
                 if (mode == "both" or stype == mode) and (stype == "item" or stype == "fluid") then
                   if has_candidate(stype, sname) then
                     add(stype, sname, W_HUGE_WIRE_BOOST, "direct_wire")
-                  elseif top and prototypes[stype] and prototypes[stype][sname] then
+                  elseif top and top_seen and prototypes[stype] and prototypes[stype][sname] then
                     local tkey = stype .. "/" .. sname
                     if not top_seen[tkey] then
                       local abs_c = math.abs(s.count or 0)
@@ -863,6 +866,8 @@ local function extract_from_entity_area(ent, mode, add, decay)
   end
 end
 
+---@param ent LuaEntity
+---@return LuaRecipe|LuaRecipePrototype|nil
 local function get_machine_recipe(ent)
   local etype = effective_type(ent)
   if not CRAFTING_TYPES[etype] then
@@ -882,6 +887,9 @@ local function get_machine_recipe(ent)
 end
 
 --- Scan nearby crafting machines and collect (net_ingredients, all_ingredients).
+---@param entity LuaEntity?
+---@param radius? number
+---@return table[], table[]
 function M.find_nearby_block_ingredients(entity, radius)
   if not (entity and entity.valid) then
     return {}, {}
@@ -1030,6 +1038,13 @@ local function inspect_near_point(surface, pos, r, types, mode, add, role, seen_
 end
 
 --- Find ranked, deduplicated item or fluid candidates for an entity.
+---@param entity LuaEntity?
+---@param mode "item"|"fluid"|"both"
+---@param radius? number
+---@param max_count? integer
+---@param recent_list? table
+---@param opts? table
+---@return table[]
 function M.find_candidates(entity, mode, radius, max_count, recent_list, opts)
   if not (entity and entity.valid) then
     return {}
@@ -1196,6 +1211,11 @@ function M.find_candidates(entity, mode, radius, max_count, recent_list, opts)
   return finalize()
 end
 
+---@param recipe (LuaRecipe|LuaRecipePrototype)?
+---@param sig_type string
+---@param sig_name string
+---@param require_item_ingredients? boolean
+---@return boolean
 local function recipe_matches(recipe, sig_type, sig_name, require_item_ingredients)
   if not recipe then
     return false
@@ -1225,6 +1245,9 @@ local function recipe_matches(recipe, sig_type, sig_name, require_item_ingredien
 end
 
 --- Collect active recipes from nearby crafting machines, ordered by distance.
+---@param entity LuaEntity?
+---@param radius? number
+---@return (LuaRecipe|LuaRecipePrototype)[]
 function M.collect_nearby_recipes(entity, radius)
   local list = {}
   if not (entity and entity.valid) then
@@ -1254,7 +1277,22 @@ function M.collect_nearby_recipes(entity, radius)
   return list
 end
 
+---@param force ForceID?
+---@return LuaForce?
+local function resolve_force(force)
+  if type(force) == "string" or type(force) == "number" then
+    return game.forces[force]
+  end
+  return force --[[@as LuaForce?]]
+end
+
 --- Fast recipe lookup using pre-collected nearby recipes and exact-name match.
+---@param nearby_recipes? (LuaRecipe|LuaRecipePrototype)[]
+---@param force ForceID?
+---@param sig_type? string
+---@param sig_name? string
+---@param require_item_ingredients? boolean
+---@return (LuaRecipe|LuaRecipePrototype)?
 function M.find_recipe_fast(nearby_recipes, force, sig_type, sig_name, require_item_ingredients)
   if not (sig_type and sig_name) then
     return nil
@@ -1266,8 +1304,9 @@ function M.find_recipe_fast(nearby_recipes, force, sig_type, sig_name, require_i
       end
     end
   end
-  if force and force.valid then
-    local exact_force = force.recipes[sig_name]
+  local f = resolve_force(force)
+  if f and f.valid then
+    local exact_force = f.recipes[sig_name]
     if exact_force and exact_force.enabled and recipe_matches(exact_force, sig_type, sig_name, require_item_ingredients) then
       return exact_force
     end
@@ -1280,22 +1319,30 @@ function M.find_recipe_fast(nearby_recipes, force, sig_type, sig_name, require_i
 end
 
 --- On-click lookup for a recipe producing `sig_type`/`sig_name` (prefers nearby crafting machines).
+---@param entity LuaEntity?
+---@param force ForceID?
+---@param sig_type? string
+---@param sig_name? string
+---@param radius? number
+---@param require_item_ingredients? boolean
+---@return (LuaRecipe|LuaRecipePrototype)?
 function M.find_recipe_for_signal(entity, force, sig_type, sig_name, radius, require_item_ingredients)
   if not (sig_type and sig_name) then
     return nil
   end
 
+  local f = resolve_force(force)
   local nearby_recipes = M.collect_nearby_recipes(entity, radius)
-  local fast = M.find_recipe_fast(nearby_recipes, force, sig_type, sig_name, require_item_ingredients)
+  local fast = M.find_recipe_fast(nearby_recipes, f, sig_type, sig_name, require_item_ingredients)
   if fast then
     return fast
   end
 
   -- Priority 3: Force-enabled recipes matching main_product or products.
-  if force and force.valid then
+  if f and f.valid then
     local has_recycling_cat = prototypes.recipe_category and prototypes.recipe_category["recycling"] ~= nil
     local fallback = nil
-    for _, rec in pairs(force.recipes) do
+    for _, rec in pairs(f.recipes) do
       if rec.enabled then
         local is_recycling = has_recycling_cat and rec.has_category("recycling")
         if not is_recycling
@@ -1322,6 +1369,11 @@ function M.find_recipe_for_signal(entity, force, sig_type, sig_name, radius, req
 end
 
 --- Convenience wrapper for item-only recipe lookup (e.g. requester/buffer chests).
+---@param entity LuaEntity?
+---@param force ForceID?
+---@param item_name? string
+---@param radius? number
+---@return (LuaRecipe|LuaRecipePrototype)?
 function M.find_recipe_for_item(entity, force, item_name, radius)
   return M.find_recipe_for_signal(entity, force, "item", item_name, radius, true)
 end

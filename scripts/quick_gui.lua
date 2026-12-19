@@ -457,6 +457,7 @@ function M.sync_tick_handler()
   end
 end
 
+---@param event EventData.on_entity_logistic_slot_changed
 function M.on_entity_logistic_slot_changed(event)
   local entity = event.entity
   local tracked = storage.open_station_combinators
@@ -906,11 +907,23 @@ local function get_player_max_presets(player_index)
   local player = player_index and game.get_player(player_index)
   if player and player.valid then
     local s = player.mod_settings["fewer-clicks-max-presets"]
-    if s and type(s.value) == "number" and s.value >= 1 then
-      return math.floor(s.value)
+    local val = s and s.value
+    if type(val) == "number" and val >= 1 then
+      return math.floor(val)
     end
   end
   return DEFAULT_MAX_PRESETS
+end
+
+local function is_auto_save_presets_enabled(player_index)
+  local player = player_index and game.get_player(player_index)
+  if player and player.valid then
+    local s = player.mod_settings["fewer-clicks-auto-save-presets"]
+    if s then
+      return s.value == true
+    end
+  end
+  return false
 end
 
 local function normalize_value_bucket(bucket, keep_zero, max_hist)
@@ -1000,11 +1013,28 @@ local function supports_condition_ui(etype, mapping)
     or (mapping ~= nil and mapping.generic == true)
 end
 
-local function get_preset_bucket(etype)
-  if etype == "loader" or etype == "loader-1x1" then
-    return "loader"
+local function get_preset_bucket(etype, cond_target)
+  local base = (etype == "loader" or etype == "loader-1x1") and "loader" or etype
+  return base .. ":" .. (cond_target or "circuit")
+end
+
+local function get_seeded_presets(bucket)
+  if bucket == "pump:circuit" then
+    return {
+      { signal = nil, comparator = ">", value = 0, stacks = false, pin_a = true, pin_b = false, locked = false },
+      { signal = nil, comparator = "<", value = 25000, stacks = false, pin_a = false, pin_b = true, locked = false },
+    }
   end
-  return etype
+  if bucket:sub(-9) == ":logistic" then
+    return {
+      { signal = nil, comparator = "<", value = 1, stacks = true, pin_a = true, pin_b = false, locked = false },
+      { signal = nil, comparator = ">", value = 0, stacks = false, pin_a = false, pin_b = true, locked = false },
+    }
+  end
+  return {
+    { signal = nil, comparator = ">", value = 0, stacks = false, pin_a = true, pin_b = false, locked = false },
+    { signal = nil, comparator = "<", value = 1, stacks = true, pin_a = false, pin_b = true, locked = false },
+  }
 end
 
 local function copy_signal_id(sig)
@@ -1055,8 +1085,9 @@ local function normalize_cond_preset(raw)
     comparator = comp,
     value = val,
     stacks = stacks,
-    pin_lmb = raw.pin_lmb == true,
-    pin_rmb = raw.pin_rmb == true,
+    pin_a = (raw.pin_a == true) or (raw.pin_lmb == true),
+    pin_b = (raw.pin_b == true) or (raw.pin_rmb == true),
+    locked = raw.locked == true,
   }
 end
 
@@ -1083,8 +1114,9 @@ local function copy_preset_list(list)
       comparator = p.comparator,
       value = p.value,
       stacks = p.stacks == true,
-      pin_lmb = p.pin_lmb == true,
-      pin_rmb = p.pin_rmb == true,
+      pin_a = p.pin_a == true,
+      pin_b = p.pin_b == true,
+      locked = p.locked == true,
     }
   end
   return out
@@ -1094,7 +1126,7 @@ local function trim_presets_lru(list, limit)
   while #list > limit do
     local evict_idx = nil
     for i = #list, 1, -1 do
-      if not (list[i].pin_lmb or list[i].pin_rmb) then
+      if not (list[i].pin_a or list[i].pin_b or list[i].locked) then
         evict_idx = i
         break
       end
@@ -1106,6 +1138,46 @@ local function trim_presets_lru(list, limit)
   end
 end
 
+local function ensure_bucket_invariants(list, bucket)
+  if #list == 0 then
+    local seeded = copy_preset_list(get_seeded_presets(bucket))
+    for _, s in ipairs(seeded) do
+      list[#list + 1] = s
+    end
+  end
+  local found_a = false
+  local found_b = false
+  for _, p in ipairs(list) do
+    if p.pin_a then
+      if not found_a then
+        found_a = true
+      else
+        p.pin_a = false
+      end
+    end
+    if p.pin_b then
+      if not found_b then
+        found_b = true
+      else
+        p.pin_b = false
+      end
+    end
+  end
+  if not found_a then
+    list[1].pin_a = true
+  end
+  if not found_b then
+    local pick = nil
+    for _, p in ipairs(list) do
+      if not p.pin_a then
+        pick = p
+        break
+      end
+    end
+    (pick or list[1]).pin_b = true
+  end
+end
+
 local function get_player_cond_presets(player_index, bucket)
   storage.condition_presets = storage.condition_presets or {}
   local player_tbl = storage.condition_presets[player_index]
@@ -1113,31 +1185,37 @@ local function get_player_cond_presets(player_index, bucket)
     player_tbl = {}
     storage.condition_presets[player_index] = player_tbl
   end
-  local raw_list = player_tbl[bucket]
-  if not raw_list then
-    raw_list = {}
-    player_tbl[bucket] = raw_list
-    return raw_list
+  -- Migrate legacy un-suffixed bucket (e.g. "inserter" -> "inserter:circuit").
+  local base_name, net_name = bucket:match("^([^:]+):(.+)$")
+  if player_tbl[bucket] == nil and net_name == "circuit" and player_tbl[base_name] ~= nil then
+    player_tbl[bucket] = player_tbl[base_name]
+    player_tbl[base_name] = nil
   end
+
+  local raw_list = player_tbl[bucket]
   local cleaned = {}
-  for _, item in ipairs(raw_list) do
-    local np = normalize_cond_preset(item)
-    if np then
-      local dup = nil
-      for _, ex in ipairs(cleaned) do
-        if cond_presets_equal(ex, np) then
-          dup = ex
-          break
+  if raw_list then
+    for _, item in ipairs(raw_list) do
+      local np = normalize_cond_preset(item)
+      if np then
+        local dup = nil
+        for _, ex in ipairs(cleaned) do
+          if cond_presets_equal(ex, np) then
+            dup = ex
+            break
+          end
         end
-      end
-      if dup then
-        dup.pin_lmb = dup.pin_lmb or np.pin_lmb
-        dup.pin_rmb = dup.pin_rmb or np.pin_rmb
-      else
-        cleaned[#cleaned + 1] = np
+        if dup then
+          dup.pin_a = dup.pin_a or np.pin_a
+          dup.pin_b = dup.pin_b or np.pin_b
+          dup.locked = dup.locked or np.locked
+        else
+          cleaned[#cleaned + 1] = np
+        end
       end
     end
   end
+  ensure_bucket_invariants(cleaned, bucket)
   trim_presets_lru(cleaned, get_player_max_presets(player_index))
   player_tbl[bucket] = cleaned
   return cleaned
@@ -1155,32 +1233,39 @@ local function record_cond_preset(player_index, bucket, raw_preset)
     return
   end
   local list = get_player_cond_presets(player_index, bucket)
-  local inherited_lmb = np.pin_lmb
-  local inherited_rmb = np.pin_rmb
+  local inherited_a = np.pin_a
+  local inherited_b = np.pin_b
+  local inherited_lock = np.locked
   for i = #list, 1, -1 do
     if cond_presets_equal(list[i], np) then
-      inherited_lmb = inherited_lmb or list[i].pin_lmb
-      inherited_rmb = inherited_rmb or list[i].pin_rmb
+      inherited_a = inherited_a or list[i].pin_a
+      inherited_b = inherited_b or list[i].pin_b
+      inherited_lock = inherited_lock or list[i].locked
       table.remove(list, i)
     end
   end
-  np.pin_lmb = inherited_lmb == true
-  np.pin_rmb = inherited_rmb == true
+  np.pin_a = inherited_a == true
+  np.pin_b = inherited_b == true
+  np.locked = inherited_lock == true
   table.insert(list, 1, np)
+  ensure_bucket_invariants(list, bucket)
   trim_presets_lru(list, get_player_max_presets(player_index))
 end
 
 local function remove_cond_preset(player_index, bucket, index)
   if not (bucket and index) then
-    return
+    return false
   end
   local list = get_player_cond_presets(player_index, bucket)
-  if index >= 1 and index <= #list then
-    table.remove(list, index)
+  local target = list[index]
+  if not target or target.pin_a or target.pin_b or target.locked then
+    return false
   end
+  table.remove(list, index)
+  return true
 end
 
-local function toggle_preset_pin(player_index, bucket, index, which)
+local function bind_preset_slot(player_index, bucket, index, slot)
   if not (bucket and index) then
     return
   end
@@ -1189,29 +1274,33 @@ local function toggle_preset_pin(player_index, bucket, index, which)
   if not target then
     return
   end
-  local field = (which == "lmb") and "pin_lmb" or "pin_rmb"
-  if target[field] then
-    target[field] = false
-  else
-    for _, p in ipairs(list) do
-      p[field] = false
-    end
-    target[field] = true
+  local field = (slot == "a") and "pin_a" or "pin_b"
+  for _, p in ipairs(list) do
+    p[field] = false
+  end
+  target[field] = true
+end
+
+local function toggle_preset_lock(player_index, bucket, index)
+  if not (bucket and index) then
+    return
+  end
+  local list = get_player_cond_presets(player_index, bucket)
+  local target = list[index]
+  if target then
+    target.locked = not target.locked
   end
 end
 
-local function get_pinned_preset(player_index, bucket, which)
-  if not (player_index and bucket) then
-    return nil
-  end
+local function get_bound_preset(player_index, bucket, slot)
   local list = get_player_cond_presets(player_index, bucket)
-  local field = (which == "lmb") and "pin_lmb" or "pin_rmb"
+  local field = (slot == "a") and "pin_a" or "pin_b"
   for _, p in ipairs(list) do
     if p[field] and (not p.signal or is_valid_signal(p.signal)) then
       return p
     end
   end
-  return nil
+  return list[1]
 end
 
 local function try_bare_signal(name, quality)
@@ -1451,14 +1540,17 @@ local function format_cond_preset_caption(preset)
     core = preset.comparator .. val_str
   end
   local badges = ""
-  if preset.pin_lmb then
-    badges = badges .. "[color=#80d8ff]L[/color]"
+  if preset.pin_a then
+    badges = badges .. "[img=fewer-clicks-lmb]"
   end
-  if preset.pin_rmb then
-    badges = badges .. "[color=#ffd166]R[/color]"
+  if preset.pin_b then
+    badges = badges .. "[img=fewer-clicks-rmb]"
+  end
+  if preset.locked then
+    badges = badges .. "[img=utility/track_button_white]"
   end
   if badges ~= "" then
-    return badges .. " " .. core
+    return core .. " " .. badges
   end
   return core
 end
@@ -1474,11 +1566,14 @@ local function estimate_chip_width(preset)
     w = w + 20
   end
   local badge_w = 0
-  if preset.pin_lmb then
-    badge_w = badge_w + 8
+  if preset.pin_a then
+    badge_w = badge_w + 13
   end
-  if preset.pin_rmb then
-    badge_w = badge_w + 8
+  if preset.pin_b then
+    badge_w = badge_w + 13
+  end
+  if preset.locked then
+    badge_w = badge_w + 16
   end
   if badge_w > 0 then
     w = w + badge_w + 4
@@ -1517,13 +1612,17 @@ local function build_cond_preset_tooltip(preset, target_sig, resolved_val)
   end
 
   local parts = { "", base }
-  if preset.pin_lmb then
+  if preset.pin_a then
     parts[#parts + 1] = "\n"
-    parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-pinned-lmb" }
+    parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-bound-a" }
   end
-  if preset.pin_rmb then
+  if preset.pin_b then
     parts[#parts + 1] = "\n"
-    parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-pinned-rmb" }
+    parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-bound-b" }
+  end
+  if preset.locked then
+    parts[#parts + 1] = "\n"
+    parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-locked" }
   end
   parts[#parts + 1] = "\n"
   parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-footer" }
@@ -1677,6 +1776,7 @@ local function format_reasons(reasons)
   if not (reasons and #reasons > 0) then
     return nil
   end
+  ---@type LocalisedString[]
   local joined = { "" }
   local limit = math.min(3, #reasons)
   for i = 1, limit do
@@ -1749,30 +1849,6 @@ local function build_block_ingredients_tooltip(player, entity, list, include_int
   return join_lines_chunked(lines)
 end
 
-local function get_default_fallback_preset(player, etype, cond_target, sig_type, slot)
-  if etype == "pump" and slot == "primary" then
-    local settings = player.mod_settings
-    return {
-      comparator = canon_comparator(settings["fewer-clicks-pump-default-comparator"].value),
-      value = settings["fewer-clicks-pump-default-constant"].value,
-      stacks = false,
-    }
-  end
-  if cond_target == "logistic" then
-    if slot == "primary" then
-      return { comparator = "<", value = 1, stacks = true }
-    end
-    return { comparator = ">", value = 0, stacks = false }
-  end
-  if slot == "primary" then
-    return { comparator = ">", value = 0, stacks = false }
-  end
-  if sig_type == "fluid" then
-    return { comparator = "<", value = 25000, stacks = false }
-  end
-  return { comparator = "<", value = 1, stacks = true }
-end
-
 local function compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
   local target_sig
   if preset.signal then
@@ -1805,24 +1881,6 @@ local function compute_candidate_preset_params(preset, sig_type, sig_name, selec
   return target_sig, resolved_val
 end
 
-local function resolve_candidate_preset_action(player, entity, mapping, cond_target, sig_type, sig_name, selected_q, preset)
-  local target_sig, resolved_val = compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
-  local target = cond_target
-  if not target then
-    return false
-  end
-  return set_entity_condition(
-    entity,
-    mapping,
-    target,
-    target_sig.type,
-    target_sig.name,
-    preset.comparator,
-    resolved_val,
-    target_sig.quality
-  )
-end
-
 local function format_preset_action_text(preset, sig_type, sig_name, selected_q)
   local target_sig, resolved_val = compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
   local val_str
@@ -1848,79 +1906,50 @@ local function build_tooltip(player, etype, mapping, state, sig_type, sig_name, 
   local net_label = (cond_target == "logistic")
     and { "fewer-clicks.network-logistic" }
     or { "fewer-clicks.network-circuit" }
-  local bucket = get_preset_bucket(etype)
+  local bucket = get_preset_bucket(etype, cond_target)
   local base = label
 
   if (mapping and mapping.generic) or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and not can_filter) then
-    local p_lmb = get_pinned_preset(player.index, bucket, "lmb")
-      or get_default_fallback_preset(player, etype, cond_target or "circuit", sig_type, "primary")
-    local p_rmb = get_pinned_preset(player.index, bucket, "rmb")
-      or get_default_fallback_preset(player, etype, cond_target or "circuit", sig_type, "secondary")
+    local p_a = get_bound_preset(player.index, bucket, "a")
+    local p_b = get_bound_preset(player.index, bucket, "b")
     base = {
       "fewer-clicks.tooltip-cond-only",
       icon,
       label,
       net_label,
-      format_preset_action_text(p_lmb, sig_type, sig_name, selected_q),
-      format_preset_action_text(p_rmb, sig_type, sig_name, selected_q),
+      format_preset_action_text(p_a, sig_type, sig_name, selected_q),
+      format_preset_action_text(p_b, sig_type, sig_name, selected_q),
     }
-  elseif etype == "inserter" then
+  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" then
     if is_connected then
-      local p_rmb = get_pinned_preset(player.index, bucket, "rmb")
-        or get_default_fallback_preset(player, etype, cond_target, "item", "primary")
-      local p_srmb = get_pinned_preset(player.index, bucket, "lmb")
-        or get_default_fallback_preset(player, etype, cond_target, "item", "secondary")
+      local p_a = get_bound_preset(player.index, bucket, "a")
+      local p_b = get_bound_preset(player.index, bucket, "b")
+      local tip_key = (etype == "inserter") and "fewer-clicks.tooltip-inserter-filter" or "fewer-clicks.tooltip-loader"
       base = {
-        "fewer-clicks.tooltip-inserter-filter",
+        tip_key,
         icon,
         label,
         net_label,
-        format_preset_action_text(p_rmb, "item", sig_name, selected_q),
-        format_preset_action_text(p_srmb, "item", sig_name, selected_q),
+        format_preset_action_text(p_a, "item", sig_name, selected_q),
+        format_preset_action_text(p_b, "item", sig_name, selected_q),
       }
     else
-      base = { "fewer-clicks.tooltip-inserter-filter-only", icon, label }
+      local tip_key = (etype == "inserter") and "fewer-clicks.tooltip-inserter-filter-only" or "fewer-clicks.tooltip-loader-filter-only"
+      base = { tip_key, icon, label }
     end
   elseif etype == "pump" then
     if not is_connected or cond_target == "logistic" then
       base = { "fewer-clicks.tooltip-pump-filter-only", icon, label }
     else
-      local p_lmb = get_pinned_preset(player.index, "pump", "lmb")
-        or get_default_fallback_preset(player, "pump", "circuit", "fluid", "primary")
-      local p_rmb = get_pinned_preset(player.index, "pump", "rmb")
-      if p_rmb then
-        base = {
-          "fewer-clicks.tooltip-pump-rmb-preset",
-          icon,
-          label,
-          format_preset_action_text(p_lmb, "fluid", sig_name, selected_q),
-          format_preset_action_text(p_rmb, "fluid", sig_name, selected_q),
-        }
-      else
-        base = {
-          "fewer-clicks.tooltip-pump",
-          icon,
-          label,
-          format_preset_action_text(p_lmb, "fluid", sig_name, selected_q),
-        }
-      end
-    end
-  elseif etype == "loader" or etype == "loader-1x1" then
-    if is_connected then
-      local p_rmb = get_pinned_preset(player.index, bucket, "rmb")
-        or get_default_fallback_preset(player, etype, cond_target, "item", "primary")
-      local p_srmb = get_pinned_preset(player.index, bucket, "lmb")
-        or get_default_fallback_preset(player, etype, cond_target, "item", "secondary")
+      local p_a = get_bound_preset(player.index, "pump:circuit", "a")
+      local p_b = get_bound_preset(player.index, "pump:circuit", "b")
       base = {
-        "fewer-clicks.tooltip-loader",
+        "fewer-clicks.tooltip-pump",
         icon,
         label,
-        net_label,
-        format_preset_action_text(p_rmb, "item", sig_name, selected_q),
-        format_preset_action_text(p_srmb, "item", sig_name, selected_q),
+        format_preset_action_text(p_a, "fluid", sig_name, selected_q),
+        format_preset_action_text(p_b, "fluid", sig_name, selected_q),
       }
-    else
-      base = { "fewer-clicks.tooltip-loader-filter-only", icon, label }
     end
   elseif etype == "splitter" or etype == "lane-splitter" then
     base = { "fewer-clicks.tooltip-splitter", icon, label }
@@ -1961,6 +1990,8 @@ local function build_tooltip(player, etype, mapping, state, sig_type, sig_name, 
 end
 
 --- Render or refresh the relative helper GUI for the given player and entity.
+---@param player LuaPlayer
+---@param entity LuaEntity?
 function M.render(player, entity)
   destroy_panel(player)
   if not (player and player.valid and entity and entity.valid) then
@@ -1977,8 +2008,8 @@ function M.render(player, entity)
   end
 
   local settings = player.mod_settings
-  local radius = settings["fewer-clicks-search-radius"].value
-  local max_count = settings["fewer-clicks-max-suggestions"].value
+  local radius = settings["fewer-clicks-search-radius"].value --[[@as number]]
+  local max_count = settings["fewer-clicks-max-suggestions"].value --[[@as integer]]
 
   local recent_tbl = storage.recent and storage.recent[player.index]
   local recent_list
@@ -2108,14 +2139,14 @@ function M.render(player, entity)
       elseif etype == "arithmetic-combinator" or etype == "decider-combinator" then
         is_toggled = state.active_signal_set[sig_key] == true
       elseif mapping.generic then
-        local is_circuit = (active_sig_name == cand.name) and ((active_sig.type or "item") == cand.type)
+        local is_circuit = active_sig ~= nil and (active_sig_name == cand.name) and ((active_sig.type or "item") == cand.type)
         if is_circuit then
           btn_style = "yellow_slot_button"
           is_toggled = true
         end
       else
         local is_filter = state.active_filters[cand.name] == true
-        local is_circuit = (active_sig_name == cand.name) and ((active_sig.type or "item") == cand.type)
+        local is_circuit = active_sig ~= nil and (active_sig_name == cand.name) and ((active_sig.type or "item") == cand.type)
         btn_style = (is_circuit and not is_filter) and "yellow_slot_button" or "slot_button"
         is_toggled = is_filter
         local req_qty = state.active_requests and state.active_requests[cand.name] or nil
@@ -2141,6 +2172,15 @@ function M.render(player, entity)
         end
       end
 
+      local btn_tags = {
+        mod = "fewer-clicks",
+        action = "pick",
+        sig_type = cand.type,
+        sig_name = cand.name,
+      }
+      if recipe_pending then
+        btn_tags.recipe_pending = true
+      end
       local btn = tbl.add({
         type = "sprite-button",
         sprite = sig_key,
@@ -2148,13 +2188,7 @@ function M.render(player, entity)
         number = btn_number,
         raise_hover_events = true,
         tooltip = build_tooltip(player, etype, mapping, state, cand.type, cand.name, state.has_filter_slots, cand.reasons, selected_q, recipe_preview),
-        tags = {
-          mod = "fewer-clicks",
-          action = "pick",
-          sig_type = cand.type,
-          sig_name = cand.name,
-          recipe_pending = recipe_pending,
-        },
+        tags = btn_tags,
       })
       if is_toggled then
         btn.toggled = true
@@ -2265,9 +2299,9 @@ function M.render(player, entity)
     end
   end
 
-  -- Unified condition preset bar (input + per-entity-type preset chips).
+  -- Unified condition preset bar (input + per-(entity,network) preset chips).
   if show_condition_bar then
-    local bucket = get_preset_bucket(etype)
+    local bucket = get_preset_bucket(etype, state.cond_target)
     local input_flow = frame.add({ type = "flow", direction = "horizontal" })
     input_flow.style.top_margin = 4
     input_flow.style.vertical_align = "center"
@@ -2421,6 +2455,24 @@ local function clear_entity_condition(entity, mapping, cond_target)
   end)
 end
 
+local function resolve_candidate_preset_action(player, entity, mapping, cond_target, sig_type, sig_name, selected_q, preset)
+  local target_sig, resolved_val = compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
+  local target = cond_target
+  if not target then
+    return false
+  end
+  return set_entity_condition(
+    entity,
+    mapping,
+    target,
+    target_sig.type,
+    target_sig.name,
+    preset.comparator,
+    resolved_val,
+    target_sig.quality
+  )
+end
+
 local function get_or_create_unnamed_manual_section(container)
   local existing = find_unnamed_manual_section(container)
   if existing then
@@ -2462,6 +2514,14 @@ local function set_signal_slot(sec, slot_idx, sig_type, sig_name, new_min, exist
   end
 end
 
+local function copy_signal_to_condition(entity, mapping, cond_target, sig_type, sig_name, selected_q)
+  local on_off = read_on_off_state(entity, mapping)
+  local existing = (cond_target == "logistic") and on_off.logistic_cond or on_off.circuit_cond
+  local comp = (existing and existing.comparator) or "<"
+  local const = (existing and existing.constant) or 0
+  return set_entity_condition(entity, mapping, cond_target, sig_type, sig_name, comp, const, selected_q)
+end
+
 local function handle_pick(player, entity, etype, mapping, tags, event)
   local sig_type = tags.sig_type
   local sig_name = tags.sig_name
@@ -2475,44 +2535,48 @@ local function handle_pick(player, entity, etype, mapping, tags, event)
     local on_off = read_on_off_state(entity, mapping)
     local target = on_off.cond_target
     if on_off.is_connected and target then
-      local bucket = get_preset_bucket(etype)
-      if is_left then
-        local preset = get_pinned_preset(player.index, bucket, "lmb")
-          or get_default_fallback_preset(player, etype, target, sig_type, "primary")
+      local bucket = get_preset_bucket(etype, target)
+      if event.control and is_right then
+        clear_entity_condition(entity, mapping, target)
+      elseif is_left then
+        local preset = get_bound_preset(player.index, bucket, "a")
         resolve_candidate_preset_action(player, entity, mapping, target, sig_type, sig_name, selected_q, preset)
       elseif is_right then
         if event.shift then
-          clear_entity_condition(entity, mapping, target)
-        else
-          local preset = get_pinned_preset(player.index, bucket, "rmb")
-            or get_default_fallback_preset(player, etype, target, sig_type, "secondary")
+          local preset = get_bound_preset(player.index, bucket, "b")
           resolve_candidate_preset_action(player, entity, mapping, target, sig_type, sig_name, selected_q, preset)
+        else
+          copy_signal_to_condition(entity, mapping, target, sig_type, sig_name, selected_q)
         end
       end
     end
   elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" then
     local on_off = read_on_off_state(entity, mapping)
     local target = on_off.cond_target
-    if is_left then
+    if is_left and not event.shift and not event.control then
       toggle_slot_filter(entity, etype, sig_name, selected_q)
-    elseif is_right and on_off.is_connected and target then
-      local bucket = get_preset_bucket(etype)
-      local preset
-      if event.shift then
-        preset = get_pinned_preset(player.index, bucket, "lmb")
-          or get_default_fallback_preset(player, etype, target, "item", "secondary")
-      else
-        preset = get_pinned_preset(player.index, bucket, "rmb")
-          or get_default_fallback_preset(player, etype, target, "item", "primary")
+    elseif on_off.is_connected and target then
+      local bucket = get_preset_bucket(etype, target)
+      if event.control and is_right then
+        clear_entity_condition(entity, mapping, target)
+      elseif event.shift and is_left then
+        local preset = get_bound_preset(player.index, bucket, "a")
+        resolve_candidate_preset_action(player, entity, mapping, target, "item", sig_name, selected_q, preset)
+      elseif is_right then
+        if event.shift then
+          local preset = get_bound_preset(player.index, bucket, "b")
+          resolve_candidate_preset_action(player, entity, mapping, target, "item", sig_name, selected_q, preset)
+        elseif not event.control then
+          copy_signal_to_condition(entity, mapping, target, "item", sig_name, selected_q)
+        end
       end
-      resolve_candidate_preset_action(player, entity, mapping, target, "item", sig_name, selected_q, preset)
     end
   elseif etype == "pump" then
     local on_off = read_on_off_state(entity, mapping)
     local target = on_off.cond_target
     if not on_off.is_connected or target == "logistic" then
       if (entity.fluids_count or 0) >= 1 then
-        if is_left then
+        if is_left and not event.shift and not event.control then
           pcall(function()
             local cur = entity.get_fluid_filter(1)
             if cur and cur.name == sig_name then
@@ -2521,45 +2585,27 @@ local function handle_pick(player, entity, etype, mapping, tags, event)
               entity.set_fluid_filter(1, sig_name)
             end
           end)
-        elseif is_right and event.shift then
+        elseif is_right and event.control then
           pcall(function() entity.set_fluid_filter(1, nil) end)
         end
       end
     else
       local do_filter = player.mod_settings["fewer-clicks-pump-set-filter"].value
-      if is_left then
-        if do_filter and (entity.fluids_count or 0) >= 1 then
+      if event.control and is_right then
+        if (entity.fluids_count or 0) >= 1 then
+          pcall(function() entity.set_fluid_filter(1, nil) end)
+        end
+        clear_entity_condition(entity, mapping, "circuit")
+      elseif is_left then
+        if not event.shift and do_filter and (entity.fluids_count or 0) >= 1 then
           pcall(function() entity.set_fluid_filter(1, sig_name) end)
         end
-        local preset = get_pinned_preset(player.index, "pump", "lmb")
-          or get_default_fallback_preset(player, "pump", "circuit", "fluid", "primary")
+        local preset = get_bound_preset(player.index, "pump:circuit", "a")
         resolve_candidate_preset_action(player, entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
       elseif is_right then
-        if event.shift then
-          if (entity.fluids_count or 0) >= 1 then
-            pcall(function() entity.set_fluid_filter(1, nil) end)
-          end
-          clear_entity_condition(entity, mapping, "circuit")
-        else
-          local pinned_rmb = get_pinned_preset(player.index, "pump", "rmb")
-          if pinned_rmb then
-            if do_filter and (entity.fluids_count or 0) >= 1 then
-              pcall(function() entity.set_fluid_filter(1, sig_name) end)
-            end
-            resolve_candidate_preset_action(player, entity, mapping, "circuit", "fluid", sig_name, selected_q, pinned_rmb)
-          else
-            local state = get_active_state(entity, etype, mapping, selected_q)
-            local cond = state.circuit_cond
-            local same_filter = state.fluid_filter == sig_name
-            local same_sig = state.circuit_enabled and cond and cond.first_signal and cond.first_signal.name == sig_name
-            local flipped = cond and FLIP_COMPARATOR[cond.comparator]
-            if same_filter and same_sig and flipped then
-              set_entity_condition(entity, mapping, "circuit", "fluid", sig_name, flipped, cond.constant or 0)
-            elseif (entity.fluids_count or 0) >= 1 then
-              pcall(function() entity.set_fluid_filter(1, sig_name) end)
-            end
-          end
-        end
+        local slot = event.shift and "b" or "a"
+        local preset = get_bound_preset(player.index, "pump:circuit", slot)
+        resolve_candidate_preset_action(player, entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
       end
     end
   elseif etype == "splitter" or etype == "lane-splitter" then
@@ -2644,14 +2690,14 @@ local function handle_pick(player, entity, etype, mapping, tags, event)
           record_comb_value(player.index, sig_type, cfg_spec)
           set_signal_slot(sec, match_idx or next_empty, sig_type, sig_name, cfg_val, nil, selected_q)
         else
-          if match_idx and (match_flt.min or 0) == 0 then
+          if match_idx and match_flt and (match_flt.min or 0) == 0 then
             pcall(function() sec.clear_slot(match_idx) end)
           elseif not match_idx then
             set_signal_slot(sec, next_empty, sig_type, sig_name, 0, nil, selected_q)
           end
         end
       elseif is_right then
-        local radius = player.mod_settings["fewer-clicks-search-radius"].value
+        local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
         local recipe = context_search.find_recipe_for_signal(entity, player.force, sig_type, sig_name, radius, false)
         if not recipe then
           local proto = prototypes[sig_type] and prototypes[sig_type][sig_name]
@@ -2865,9 +2911,9 @@ local function commit_cond_preset_text(player_index, bucket, text, save_rollback
     return false
   end
 
-  local target_bucket = bucket or get_preset_bucket(etype)
+  local on_off = read_on_off_state(entity, mapping)
+  local target_bucket = bucket or get_preset_bucket(etype, on_off.cond_target)
   if save_rollback_tick then
-    local on_off = read_on_off_state(entity, mapping)
     local raw = capture_raw_condition_state(entity, mapping, on_off.cond_target)
     if raw then
       storage.last_close_commit = storage.last_close_commit or {}
@@ -2884,9 +2930,16 @@ local function commit_cond_preset_text(player_index, bucket, text, save_rollback
     end
   end
 
-  apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
-  record_cond_preset(player_index, target_bucket, preset)
-  return true
+  local applied = apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
+  local save_unapplied_logistic = (not applied)
+    and on_off.is_connected
+    and on_off.cond_target == "logistic"
+    and preset.signal == nil
+  if applied or save_unapplied_logistic then
+    record_cond_preset(player_index, target_bucket, preset)
+    return true
+  end
+  return false
 end
 
 local function commit_dirty_textfield(player_index, should_render, close_tick)
@@ -2917,6 +2970,7 @@ local function commit_dirty_textfield(player_index, should_render, close_tick)
   return committed, dirty.action
 end
 
+---@param event EventData.on_gui_opened
 function M.on_gui_opened(event)
   local player = game.get_player(event.player_index)
   if not player then
@@ -2965,6 +3019,7 @@ function M.on_gui_opened(event)
   end
 end
 
+---@param event EventData.on_gui_closed
 function M.on_gui_closed(event)
   local player = game.get_player(event.player_index)
   if not player then
@@ -2980,7 +3035,7 @@ function M.on_gui_closed(event)
   end
   local entity = event.entity
   if entity and entity.valid then
-    if not (committed and dirty_action == "cond_preset_input") and snap and snap.unit_number == entity.unit_number then
+    if is_auto_save_presets_enabled(player.index) and not (committed and dirty_action == "cond_preset_input") and snap and snap.unit_number == entity.unit_number then
       local mapping, etype = get_gui_mapping(entity)
       if mapping and supports_condition_ui(etype, mapping) then
         local state = get_active_state(entity, etype, mapping, get_player_quality(player))
@@ -2995,7 +3050,7 @@ function M.on_gui_closed(event)
             or (cur_type == "virtual" and (cur_name ~= snap.sig_name or cur_type ~= snap.sig_type or not snap.enabled))
           if changed then
             local save_sig = (cur_type == "virtual") and copy_signal_id(cond.first_signal) or nil
-            record_cond_preset(player.index, get_preset_bucket(etype), {
+            record_cond_preset(player.index, get_preset_bucket(etype, state.cond_target), {
               signal = save_sig,
               comparator = cur_comp,
               value = cur_const,
@@ -3015,6 +3070,7 @@ function M.on_gui_closed(event)
   destroy_panel(player)
 end
 
+---@param event EventData.on_gui_click
 function M.on_gui_click(event)
   local el = event.element
   if not (el and el.valid) then
@@ -3070,19 +3126,22 @@ function M.on_gui_click(event)
       storage.focused_textfield[player.index] = nil
     end
 
-    local bucket = tags.bucket or get_preset_bucket(etype)
-    if event.control and event.button == defines.mouse_button_type.right then
+    local bucket = tags.bucket or get_preset_bucket(etype, read_on_off_state(entity, mapping).cond_target)
+    if event.control and event.button == defines.mouse_button_type.left then
+      toggle_preset_lock(player.index, bucket, tags.index)
+    elseif event.control and event.button == defines.mouse_button_type.right then
       remove_cond_preset(player.index, bucket, tags.index)
     elseif event.shift and event.button == defines.mouse_button_type.left then
-      toggle_preset_pin(player.index, bucket, tags.index, "lmb")
+      bind_preset_slot(player.index, bucket, tags.index, "a")
     elseif event.shift and event.button == defines.mouse_button_type.right then
-      toggle_preset_pin(player.index, bucket, tags.index, "rmb")
+      bind_preset_slot(player.index, bucket, tags.index, "b")
     elseif event.button == defines.mouse_button_type.left then
       local presets = get_player_cond_presets(player.index, bucket)
       local preset = presets[tags.index]
       if preset then
-        apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
-        record_cond_preset(player.index, bucket, preset)
+        if apply_cond_preset_to_entity(player, entity, etype, mapping, preset) then
+          record_cond_preset(player.index, bucket, preset)
+        end
       end
     end
     M.render(player, entity)
@@ -3099,7 +3158,7 @@ function M.on_gui_click(event)
     storage.selected_quality = storage.selected_quality or {}
     storage.selected_quality[player.index] = tags.quality
   elseif action == "add_block_ingredients" and etype == "constant-combinator" then
-    local radius = player.mod_settings["fewer-clicks-search-radius"].value
+    local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
     local net_ing, all_ing = context_search.find_nearby_block_ingredients(entity, radius)
     local list = tags.include_intermediates and all_ing or net_ing
     local use_configured = event.shift
@@ -3131,6 +3190,7 @@ function M.on_gui_click(event)
   M.render(player, entity)
 end
 
+---@param event EventData.on_gui_text_changed
 function M.on_gui_text_changed(event)
   local el = event.element
   if not (el and el.valid) then
@@ -3189,6 +3249,7 @@ function M.on_gui_text_changed(event)
   end
 end
 
+---@param event EventData.on_gui_confirmed
 function M.on_gui_confirmed(event)
   local el = event.element
   if not (el and el.valid) then
@@ -3225,6 +3286,7 @@ function M.on_gui_confirmed(event)
   end
 end
 
+---@param event CustomInputEvent
 function M.on_confirm_gui(event)
   local idx = event.player_index
   local dirty = storage.dirty_textfields and storage.dirty_textfields[idx]
@@ -3252,6 +3314,7 @@ function M.on_confirm_gui(event)
   end
 end
 
+---@param event CustomInputEvent
 function M.on_cancel_gui(event)
   local idx = event.player_index
   local dirty = storage.dirty_textfields and storage.dirty_textfields[idx]
@@ -3289,6 +3352,7 @@ function M.on_cancel_gui(event)
   end
 end
 
+---@param event EventData.on_gui_hover
 function M.on_gui_hover(event)
   local el = event.element
   if not (el and el.valid) then
@@ -3318,12 +3382,12 @@ function M.on_gui_hover(event)
 
       local _, etype = get_gui_mapping(entity)
       if etype == "logistic-container" or etype == "constant-combinator" then
-        local radius = player.mod_settings["fewer-clicks-search-radius"].value
+        local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
         local rec = context_search.find_recipe_for_signal(
           entity,
           player.force,
-          tags.sig_type,
-          tags.sig_name,
+          tags.sig_type --[[@as string]],
+          tags.sig_name --[[@as string]],
           radius,
           etype == "logistic-container"
         )
@@ -3336,6 +3400,7 @@ function M.on_gui_hover(event)
   end
 end
 
+---@param event EventData.on_gui_leave
 function M.on_gui_leave(event)
   local el = event.element
   if not (el and el.valid) then
@@ -3351,6 +3416,7 @@ function M.on_gui_leave(event)
   end
 end
 
+---@param event CustomInputEvent
 function M.on_pipette(event)
   local hovered = storage.hovered_signal and storage.hovered_signal[event.player_index]
   if not (hovered and hovered.element and hovered.element.valid) then
@@ -3383,8 +3449,10 @@ end
 
 M.parse_condition_preset = parse_condition_preset
 M.record_cond_preset = record_cond_preset
-M.toggle_preset_pin = toggle_preset_pin
+M.remove_cond_preset = remove_cond_preset
+M.bind_preset_slot = bind_preset_slot
+M.toggle_preset_lock = toggle_preset_lock
 M.get_player_cond_presets = get_player_cond_presets
-M.get_pinned_preset = get_pinned_preset
+M.get_bound_preset = get_bound_preset
 
 return M

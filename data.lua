@@ -20,4 +20,22 @@ data:extend({
     linked_game_control = "toggle-menu",
     consuming = "none",
   },
+  {
+    type = "sprite",
+    name = "fewer-clicks-lmb",
+    filename = "__fewer-clicks__/graphics/icons/mouse-lmb.png",
+    priority = "high",
+    width = 24,
+    height = 32,
+    scale = 0.5,
+  },
+  {
+    type = "sprite",
+    name = "fewer-clicks-rmb",
+    filename = "__fewer-clicks__/graphics/icons/mouse-rmb.png",
+    priority = "high",
+    width = 24,
+    height = 32,
+    scale = 0.5,
+  },
 })
