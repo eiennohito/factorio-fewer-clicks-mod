@@ -340,7 +340,7 @@ function M.analyze(combinator)
     return nil
   end
 
-  local enabled, items, all_items_val = aggregate_combinator_signals(combinator)
+  local _, items, all_items_val = aggregate_combinator_signals(combinator)
   local entries, total_slots, total_exact = compute_item_stacks(items, best.is_stacked)
 
   local other_slots = 0
@@ -369,7 +369,6 @@ function M.analyze(combinator)
     best.hub_role,
     best.wire_color,
     best.is_stacked and "S" or "I",
-    enabled and "1" or "0",
     best.provide_only and "P" or "R",
     is_cap_mode and "C" or "N",
     tostring(effective_slots),
@@ -388,7 +387,6 @@ function M.analyze(combinator)
     hub_role = best.hub_role,
     wire_color = best.wire_color,
     is_stacked = best.is_stacked,
-    enabled = enabled,
     provide_only = best.provide_only,
     is_cap_mode = is_cap_mode,
     all_items_cap = all_items_cap,
@@ -401,20 +399,7 @@ function M.analyze(combinator)
   }
 end
 
-local function format_mode_tag(summary)
-  if summary.mod_id == "cs2" then
-    if summary.is_stacked then
-      return { "fewer-clicks.station-mode-cs2-stacks" }
-    end
-    return { "fewer-clicks.station-mode-cs2-items" }
-  elseif summary.mod_id == "cs1" then
-    return { "fewer-clicks.station-mode-cs1" }
-  end
-  return { "fewer-clicks.station-mode-ltn" }
-end
-
 function M.format_caption(summary)
-  local mode_tag = format_mode_tag(summary)
   local count_part
   if summary.is_cap_mode then
     count_part = { "fewer-clicks.station-stacks-count-cap", tostring(summary.effective_slots) }
@@ -428,10 +413,7 @@ function M.format_caption(summary)
     count_part = { "fewer-clicks.station-stacks-count", tostring(summary.effective_slots) }
   end
 
-  if not summary.enabled then
-    return { "fewer-clicks.station-stacks-caption-off", count_part, mode_tag }
-  end
-  return { "fewer-clicks.station-stacks-caption", count_part, mode_tag }
+  return { "fewer-clicks.station-stacks-caption", count_part }
 end
 
 local function join_lines_chunked(lines)
@@ -501,9 +483,6 @@ function M.format_tooltip(summary)
 
   if summary.provide_only then
     lines[#lines + 1] = { "fewer-clicks.station-tip-provide-only" }
-  end
-  if not summary.enabled then
-    lines[#lines + 1] = { "fewer-clicks.station-tip-disabled" }
   end
   if summary.is_cap_mode then
     lines[#lines + 1] = {

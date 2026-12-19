@@ -46,4 +46,13 @@ data:extend({
     default_value = true,
     order = "f",
   },
+  {
+    type = "int-setting",
+    name = "fewer-clicks-max-presets",
+    setting_type = "runtime-per-user",
+    default_value = 6,
+    minimum_value = 1,
+    maximum_value = 20,
+    order = "g",
+  },
 })

@@ -11,11 +11,13 @@ local function init_storage()
   storage.dirty_textfields = storage.dirty_textfields or {}
   storage.focused_textfield = storage.focused_textfield or {}
   storage.combinator_values = storage.combinator_values or {}
-  storage.condition_constants = storage.condition_constants or {}
+  storage.condition_presets = storage.condition_presets or {}
   storage.open_cond_snapshots = storage.open_cond_snapshots or {}
+  storage.last_close_commit = storage.last_close_commit or {}
   storage.selected_quality = storage.selected_quality or {}
   storage.open_combinator_snapshots = storage.open_combinator_snapshots or {}
   storage.open_station_combinators = storage.open_station_combinators or {}
+  storage.open_cond_watch = storage.open_cond_watch or {}
   storage.active_station_alerts = storage.active_station_alerts or {}
 end
 
@@ -79,6 +81,10 @@ script.on_event("fewer-clicks-confirm-gui", function(event)
   quick_gui.on_confirm_gui(event)
 end)
 
+script.on_event("fewer-clicks-cancel-gui", function(event)
+  quick_gui.on_cancel_gui(event)
+end)
+
 script.on_event(defines.events.on_player_removed, function(event)
   local idx = event.player_index
   if storage.recent then
@@ -102,8 +108,14 @@ script.on_event(defines.events.on_player_removed, function(event)
   if storage.condition_constants then
     storage.condition_constants[idx] = nil
   end
+  if storage.condition_presets then
+    storage.condition_presets[idx] = nil
+  end
   if storage.open_cond_snapshots then
     storage.open_cond_snapshots[idx] = nil
+  end
+  if storage.last_close_commit then
+    storage.last_close_commit[idx] = nil
   end
   if storage.selected_quality then
     storage.selected_quality[idx] = nil
@@ -113,8 +125,11 @@ script.on_event(defines.events.on_player_removed, function(event)
   end
   if storage.open_station_combinators then
     storage.open_station_combinators[idx] = nil
-    quick_gui.sync_tick_handler()
   end
+  if storage.open_cond_watch then
+    storage.open_cond_watch[idx] = nil
+  end
+  quick_gui.sync_tick_handler()
   if storage.active_station_alerts then
     for unit_id, entry in pairs(storage.active_station_alerts) do
       if entry.player_index == idx then
@@ -128,5 +143,8 @@ end)
 remote.add_interface("fewer-clicks", {
   find_candidates = function(entity, mode, radius, max_count, opts)
     return context_search.find_candidates(entity, mode, radius, max_count, nil, opts)
+  end,
+  evaluate_station = function(entity)
+    return station_check.evaluate_combinator(entity)
   end,
 })

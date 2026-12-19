@@ -2,6 +2,7 @@
 -- Replaces Filter Helper with direct+partial-build contextual search and 1-click circuit presets.
 
 local context_search = require("scripts.context_search")
+local station_check = require("scripts.station_check")
 local station_stacks = require("scripts.station_stacks")
 
 local M = {}
@@ -9,6 +10,7 @@ local M = {}
 local PANEL_NAME = "fewer_clicks_panel"
 local STATION_STACKS_FLOW_NAME = "fewer_clicks_station_stacks_flow"
 local STATION_STACKS_LABEL_NAME = "fewer_clicks_station_stacks"
+local STATION_WARNING_LABEL_NAME = "fewer_clicks_station_warning"
 
 local ENTITY_GUI_MAP = {
   ["inserter"] = { gui = defines.relative_gui_type.inserter_gui, mode = "item" },
@@ -57,7 +59,109 @@ local FLIP_COMPARATOR = {
   ["≤"] = ">=",
 }
 
-local COMP_OPTIONS = { ">", "<", "=" }
+local PROTO_TABLE_BY_SIG_TYPE = {
+  ["item"] = "item",
+  ["fluid"] = "fluid",
+  ["virtual"] = "virtual_signal",
+  ["entity"] = "entity",
+  ["recipe"] = "recipe",
+  ["space-location"] = "space_location",
+  ["asteroid-chunk"] = "asteroid_chunk",
+  ["quality"] = "quality",
+}
+
+local RICH_TAG_BY_SIG_TYPE = {
+  ["item"] = "item",
+  ["fluid"] = "fluid",
+  ["virtual"] = "virtual-signal",
+  ["entity"] = "entity",
+  ["recipe"] = "recipe",
+  ["space-location"] = "space-location",
+  ["asteroid-chunk"] = "asteroid-chunk",
+  ["quality"] = "quality",
+}
+
+local RICH_TAG_TO_SIG_TYPE = {
+  ["item"] = "item",
+  ["fluid"] = "fluid",
+  ["virtual-signal"] = "virtual",
+  ["virtual"] = "virtual",
+  ["entity"] = "entity",
+  ["recipe"] = "recipe",
+  ["space-location"] = "space-location",
+  ["asteroid-chunk"] = "asteroid-chunk",
+  ["quality"] = "quality",
+}
+
+local QUALITY_CAPABLE_SIG_TYPES = {
+  ["item"] = true,
+  ["entity"] = true,
+  ["recipe"] = true,
+  ["asteroid-chunk"] = true,
+}
+
+local SIGNAL_SHORTCUTS = {
+  any = { type = "virtual", name = "signal-anything" },
+  anything = { type = "virtual", name = "signal-anything" },
+  all = { type = "virtual", name = "signal-everything" },
+  everything = { type = "virtual", name = "signal-everything" },
+}
+
+local COMP_CANON = {
+  [">"] = ">",
+  ["<"] = "<",
+  ["="] = "=",
+  ["=="] = "=",
+  [">="] = "≥",
+  ["≥"] = "≥",
+  ["<="] = "≤",
+  ["≤"] = "≤",
+  ["!="] = "≠",
+  ["~="] = "≠",
+  ["<>"] = "≠",
+  ["≠"] = "≠",
+}
+
+local COMP_PATTERNS = {
+  { ">=", "≥" },
+  { "<=", "≤" },
+  { "!=", "≠" },
+  { "~=", "≠" },
+  { "<>", "≠" },
+  { "==", "=" },
+  { "≥", "≥" },
+  { "≤", "≤" },
+  { "≠", "≠" },
+  { "=", "=" },
+  { ">", ">" },
+  { "<", "<" },
+}
+
+local function canon_comparator(comp)
+  return COMP_CANON[comp] or comp
+end
+
+local function get_signal_proto(sig_type, sig_name)
+  local tbl_name = PROTO_TABLE_BY_SIG_TYPE[sig_type or "item"]
+  if not tbl_name or not sig_name then
+    return nil
+  end
+  local tbl = prototypes[tbl_name]
+  return tbl and tbl[sig_name] or nil
+end
+
+local function is_valid_signal(sig)
+  if type(sig) ~= "table" or type(sig.name) ~= "string" then
+    return false
+  end
+  if not get_signal_proto(sig.type or "item", sig.name) then
+    return false
+  end
+  if sig.quality and (not prototypes.quality or not prototypes.quality[sig.quality]) then
+    return false
+  end
+  return true
+end
 
 local function effective_type(entity)
   if entity.type == "entity-ghost" then
@@ -114,25 +218,27 @@ local function read_on_off_state(entity, mapping)
     end
   end
 
-  local cond_target = "circuit"
-  if logistic_enabled and not has_wire and not (mapping and mapping.condition_only) then
+  -- Strict connection state + fallback priority: circuit -> logistic.
+  local circuit_connected = has_wire
+  local logistic_connected = logistic_enabled
+  local is_connected = circuit_connected or logistic_connected
+  local cond_target = nil
+  if circuit_connected then
+    cond_target = "circuit"
+  elseif logistic_connected then
     cond_target = "logistic"
   end
 
-  local is_connected_or_configured = has_wire
-    or logistic_enabled
-    or circuit_enabled
-    or (circuit_cond ~= nil and circuit_cond.first_signal ~= nil)
-    or (logistic_cond ~= nil and logistic_cond.first_signal ~= nil)
-
   return {
     has_wire = has_wire,
+    circuit_connected = circuit_connected,
+    logistic_connected = logistic_connected,
+    is_connected = is_connected,
     circuit_enabled = circuit_enabled,
     circuit_cond = circuit_cond,
     logistic_enabled = logistic_enabled,
     logistic_cond = logistic_cond,
     cond_target = cond_target,
-    is_connected_or_configured = is_connected_or_configured,
   }
 end
 
@@ -140,6 +246,12 @@ local function get_gui_mapping(entity)
   local etype = effective_type(entity)
   local mapping = ENTITY_GUI_MAP[etype]
   if mapping then
+    if etype == "inserter" and (entity.filter_slot_count or 0) <= 0 then
+      local on_off = read_on_off_state(entity, mapping)
+      if not on_off.is_connected then
+        return nil, etype
+      end
+    end
     return mapping, etype
   end
   if etype == "arithmetic-combinator" or etype == "decider-combinator" then
@@ -168,7 +280,7 @@ local function get_gui_mapping(entity)
   local gmap = GENERIC_ON_OFF_GUI_MAP[etype]
   if gmap then
     local on_off = read_on_off_state(entity, gmap)
-    if not on_off.is_connected_or_configured then
+    if not on_off.is_connected then
       return nil, etype
     end
     return {
@@ -197,6 +309,8 @@ local function destroy_panel(player)
   end
 end
 
+local update_open_cond_snapshot
+
 local function clear_open_station_combinator(player_index)
   if storage.open_station_combinators and storage.open_station_combinators[player_index] then
     storage.open_station_combinators[player_index] = nil
@@ -204,8 +318,26 @@ local function clear_open_station_combinator(player_index)
   end
 end
 
-local function update_station_stacks_label(player, summary)
-  if not (player and player.valid and summary) then
+local function clear_open_cond_watch(player_index)
+  if storage.open_cond_watch and storage.open_cond_watch[player_index] then
+    storage.open_cond_watch[player_index] = nil
+    M.sync_tick_handler()
+  end
+end
+
+local function compute_station_panel_state(player, entity)
+  local summary = station_stacks.analyze(entity)
+  local check_res = player and player.valid
+    and player.mod_settings["fewer-clicks-check-station-reservoirs"].value
+  local prob = check_res and station_check.evaluate_combinator(entity) or nil
+  local sig = (summary and summary.signature or "")
+    .. "#"
+    .. station_check.problem_signature(prob)
+  return summary, prob, sig
+end
+
+local function update_station_section(player, summary, prob)
+  if not (player and player.valid and (summary or prob)) then
     return false
   end
   local frame = player.gui.relative[PANEL_NAME]
@@ -217,49 +349,109 @@ local function update_station_stacks_label(player, summary)
     return false
   end
   local lbl = flow[STATION_STACKS_LABEL_NAME]
-  if not (lbl and lbl.valid) then
+  local wlbl = flow[STATION_WARNING_LABEL_NAME]
+  if (summary ~= nil) ~= (lbl ~= nil and lbl.valid) then
     return false
   end
-  lbl.caption = station_stacks.format_caption(summary)
-  lbl.tooltip = station_stacks.format_tooltip(summary)
+  if (prob ~= nil) ~= (wlbl ~= nil and wlbl.valid) then
+    return false
+  end
+  if summary and lbl and lbl.valid then
+    lbl.caption = station_stacks.format_caption(summary)
+    lbl.tooltip = station_stacks.format_tooltip(summary)
+  end
+  if prob and wlbl and wlbl.valid then
+    wlbl.caption = station_check.format_panel_warning(prob)
+    wlbl.tooltip = station_check.build_alert_message(prob)
+  end
   return true
 end
 
-local function poll_open_station_combinators()
+local function refresh_station_combinator_entry(player, ent, tracked, pidx, entry)
+  local summary, prob, sig = compute_station_panel_state(player, ent)
+  if not summary and not prob then
+    tracked[pidx] = nil
+    M.render(player, ent)
+    return false
+  elseif sig ~= entry.sig then
+    entry.sig = sig
+    if not update_station_section(player, summary, prob) then
+      M.render(player, ent)
+    end
+  end
+  return true
+end
+
+local function poll_open_guis()
   local tracked = storage.open_station_combinators
-  if not tracked or next(tracked) == nil then
+  local watched = storage.open_cond_watch
+  local has_tracked = tracked and next(tracked) ~= nil
+  local has_watched = watched and next(watched) ~= nil
+  if not has_tracked and not has_watched then
     script.on_nth_tick(20, nil)
     return
   end
 
-  for pidx, entry in pairs(tracked) do
-    local player = game.get_player(pidx)
-    local ent = entry.entity
-    if not (player and player.valid and ent and ent.valid) then
-      tracked[pidx] = nil
-    else
-      local summary = station_stacks.analyze(ent)
-      if not summary then
+  if has_tracked then
+    for pidx, entry in pairs(tracked) do
+      local player = game.get_player(pidx)
+      local ent = entry.entity
+      if not (player and player.valid and ent and ent.valid) then
         tracked[pidx] = nil
-        M.render(player, ent)
-      elseif summary.signature ~= entry.sig then
-        entry.sig = summary.signature
-        if not update_station_stacks_label(player, summary) then
-          M.render(player, ent)
+      else
+        refresh_station_combinator_entry(player, ent, tracked, pidx, entry)
+      end
+    end
+  end
+
+  if has_watched then
+    for pidx, entry in pairs(watched) do
+      local player = game.get_player(pidx)
+      local ent = entry.entity
+      if not (player and player.valid and ent and ent.valid) then
+        watched[pidx] = nil
+      else
+        local etype = effective_type(ent)
+        local raw_map = ENTITY_GUI_MAP[etype] or GENERIC_ON_OFF_GUI_MAP[etype]
+        if not raw_map then
+          watched[pidx] = nil
+        else
+          local on_off = read_on_off_state(ent, raw_map)
+          if on_off.is_connected ~= entry.connected or on_off.cond_target ~= entry.target then
+            entry.connected = on_off.is_connected
+            entry.target = on_off.cond_target
+            local mapping, m_etype = get_gui_mapping(ent)
+            if mapping then
+              storage.open_gui_entity = storage.open_gui_entity or {}
+              storage.open_gui_entity[pidx] = ent
+              update_open_cond_snapshot(player, ent, m_etype, mapping)
+              M.render(player, ent)
+            else
+              if storage.open_gui_entity then
+                storage.open_gui_entity[pidx] = nil
+              end
+              if storage.open_cond_snapshots then
+                storage.open_cond_snapshots[pidx] = nil
+              end
+              destroy_panel(player)
+            end
+          end
         end
       end
     end
   end
 
-  if next(tracked) == nil then
+  if not (tracked and next(tracked) ~= nil) and not (watched and next(watched) ~= nil) then
     script.on_nth_tick(20, nil)
   end
 end
 
 --- Restore or clear the conditional 3 Hz refresh handler (safe for on_load).
 function M.sync_tick_handler()
-  if storage.open_station_combinators and next(storage.open_station_combinators) ~= nil then
-    script.on_nth_tick(20, poll_open_station_combinators)
+  local has_tracked = storage.open_station_combinators and next(storage.open_station_combinators) ~= nil
+  local has_watched = storage.open_cond_watch and next(storage.open_cond_watch) ~= nil
+  if has_tracked or has_watched then
+    script.on_nth_tick(20, poll_open_guis)
   else
     script.on_nth_tick(20, nil)
   end
@@ -275,16 +467,8 @@ function M.on_entity_logistic_slot_changed(event)
     if entry.entity == entity then
       local player = game.get_player(pidx)
       if player and player.valid then
-        local summary = station_stacks.analyze(entity)
-        if not summary then
-          tracked[pidx] = nil
+        if not refresh_station_combinator_entry(player, entity, tracked, pidx, entry) then
           M.sync_tick_handler()
-          M.render(player, entity)
-        elseif summary.signature ~= entry.sig then
-          entry.sig = summary.signature
-          if not update_station_stacks_label(player, summary) then
-            M.render(player, entity)
-          end
         end
       end
     end
@@ -429,7 +613,10 @@ local function get_active_state(entity, etype, mapping, selected_q)
   local cb = entity.get_control_behavior()
   local circuit_enabled = false
   local circuit_cond = nil
-  local cond_target = "circuit"
+  local cond_target = nil
+  local circuit_connected = false
+  local logistic_connected = false
+  local is_connected = false
   if cb and cb.valid then
     if etype == "constant-combinator" then
       local sections = cb.sections
@@ -481,11 +668,14 @@ local function get_active_state(entity, etype, mapping, selected_q)
       end
     else
       local on_off = read_on_off_state(entity, mapping)
+      circuit_connected = on_off.circuit_connected
+      logistic_connected = on_off.logistic_connected
+      is_connected = on_off.is_connected
       cond_target = on_off.cond_target
       if cond_target == "logistic" then
         circuit_enabled = on_off.logistic_enabled
         circuit_cond = on_off.logistic_cond
-      else
+      elseif cond_target == "circuit" then
         circuit_cond = on_off.circuit_cond
         if mapping and mapping.condition_only and not mapping.enable_field then
           circuit_enabled = (circuit_cond ~= nil and circuit_cond.first_signal ~= nil)
@@ -494,6 +684,12 @@ local function get_active_state(entity, etype, mapping, selected_q)
         end
       end
     end
+  elseif etype == "inserter" or etype == "pump" or etype == "loader" or etype == "loader-1x1" or (mapping and mapping.generic) then
+    local on_off = read_on_off_state(entity, mapping)
+    circuit_connected = on_off.circuit_connected
+    logistic_connected = on_off.logistic_connected
+    is_connected = on_off.is_connected
+    cond_target = on_off.cond_target
   end
 
   return {
@@ -506,6 +702,9 @@ local function get_active_state(entity, etype, mapping, selected_q)
     circuit_enabled = circuit_enabled,
     circuit_cond = circuit_cond,
     cond_target = cond_target,
+    circuit_connected = circuit_connected,
+    logistic_connected = logistic_connected,
+    is_connected = is_connected,
   }
 end
 
@@ -528,7 +727,7 @@ local function make_chip_button(parent, caption, tooltip, tags, toggled)
   return btn
 end
 
-local MAX_VALUE_HISTORY = 5
+local DEFAULT_MAX_PRESETS = 6
 local INT32_MIN = -2147483648
 local INT32_MAX = 2147483647
 
@@ -703,8 +902,20 @@ local function resolve_value_spec(spec, sig_type, sig_name)
   return clamp_int32(s.value)
 end
 
-local function normalize_value_bucket(bucket, keep_zero)
+local function get_player_max_presets(player_index)
+  local player = player_index and game.get_player(player_index)
+  if player and player.valid then
+    local s = player.mod_settings["fewer-clicks-max-presets"]
+    if s and type(s.value) == "number" and s.value >= 1 then
+      return math.floor(s.value)
+    end
+  end
+  return DEFAULT_MAX_PRESETS
+end
+
+local function normalize_value_bucket(bucket, keep_zero, max_hist)
   bucket.current = normalize_val_spec(bucket.current)
+  local limit = max_hist or DEFAULT_MAX_PRESETS
   local new_hist = {}
   if bucket.history then
     for _, h in ipairs(bucket.history) do
@@ -719,7 +930,7 @@ local function normalize_value_bucket(bucket, keep_zero)
         end
         if not dup then
           new_hist[#new_hist + 1] = nh
-          if #new_hist >= MAX_VALUE_HISTORY then
+          if #new_hist >= limit then
             break
           end
         end
@@ -731,6 +942,7 @@ end
 
 local function get_player_comb_values(player_index)
   storage.combinator_values = storage.combinator_values or {}
+  local limit = get_player_max_presets(player_index)
   local vals = storage.combinator_values[player_index]
   if not vals then
     vals = {
@@ -739,8 +951,8 @@ local function get_player_comb_values(player_index)
     }
     storage.combinator_values[player_index] = vals
   else
-    normalize_value_bucket(vals.item, false)
-    normalize_value_bucket(vals.fluid, false)
+    normalize_value_bucket(vals.item, false, limit)
+    normalize_value_bucket(vals.fluid, false, limit)
   end
   return vals
 end
@@ -753,6 +965,7 @@ local function record_comb_value(player_index, kind, raw_spec)
   if kind == "fluid" then
     spec = { value = clamp_int32(spec.value), stacks = false }
   end
+  local limit = get_player_max_presets(player_index)
   local vals = get_player_comb_values(player_index)
   local entry = vals[kind]
   entry.current = spec
@@ -764,59 +977,581 @@ local function record_comb_value(player_index, kind, raw_spec)
       end
     end
     table.insert(hist, 1, spec)
-    while #hist > MAX_VALUE_HISTORY do
+    while #hist > limit do
       table.remove(hist)
     end
   end
 end
 
-local function get_player_cond_constants(player_index)
-  storage.condition_constants = storage.condition_constants or {}
-  local vals = storage.condition_constants[player_index]
-  if not vals then
-    vals = {
-      item = { current = { value = 0, stacks = false }, history = {} },
-      fluid = { current = { value = 0, stacks = false }, history = {} },
-    }
-    storage.condition_constants[player_index] = vals
-  else
-    normalize_value_bucket(vals.item, true)
-    normalize_value_bucket(vals.fluid, true)
+local function make_signal_richtext(sig_type, sig_name, quality)
+  local stype = sig_type or "item"
+  local tag = RICH_TAG_BY_SIG_TYPE[stype] or stype
+  if QUALITY_CAPABLE_SIG_TYPES[stype] and is_quality_mod_active() and quality and quality ~= "normal" then
+    return "[" .. tag .. "=" .. sig_name .. ",quality=" .. quality .. "]"
   end
-  return vals
+  return "[" .. tag .. "=" .. sig_name .. "]"
 end
 
-local function record_cond_const(player_index, kind, raw_spec)
-  if kind ~= "item" and kind ~= "fluid" then
-    return
+local function supports_condition_ui(etype, mapping)
+  return etype == "inserter"
+    or etype == "pump"
+    or etype == "loader"
+    or etype == "loader-1x1"
+    or (mapping ~= nil and mapping.generic == true)
+end
+
+local function get_preset_bucket(etype)
+  if etype == "loader" or etype == "loader-1x1" then
+    return "loader"
   end
-  local spec = normalize_val_spec(raw_spec)
-  if kind == "fluid" then
-    spec = { value = clamp_int32(spec.value), stacks = false }
+  return etype
+end
+
+local function copy_signal_id(sig)
+  if type(sig) ~= "table" or type(sig.name) ~= "string" or sig.name == "" then
+    return nil
   end
-  local vals = get_player_cond_constants(player_index)
-  local entry = vals[kind]
-  entry.current = spec
-  local hist = entry.history
-  for i = #hist, 1, -1 do
-    if val_specs_equal(hist[i], spec) then
-      table.remove(hist, i)
+  local stype = sig.type or "item"
+  local out = { type = stype, name = sig.name }
+  if QUALITY_CAPABLE_SIG_TYPES[stype] and type(sig.quality) == "string" and sig.quality ~= "" then
+    out.quality = sig.quality
+  end
+  return out
+end
+
+local function signals_equal(a, b)
+  if a == nil and b == nil then
+    return true
+  end
+  if a == nil or b == nil then
+    return false
+  end
+  return (a.type or "item") == (b.type or "item")
+    and a.name == b.name
+    and (a.quality or nil) == (b.quality or nil)
+end
+
+local function normalize_cond_preset(raw)
+  if type(raw) ~= "table" then
+    return nil
+  end
+  local comp = canon_comparator(raw.comparator)
+  if comp ~= ">" and comp ~= "<" and comp ~= "=" and comp ~= "≥" and comp ~= "≤" and comp ~= "≠" then
+    return nil
+  end
+  local sig = copy_signal_id(raw.signal)
+  if raw.signal ~= nil and not sig then
+    return nil
+  end
+  local stacks = raw.stacks == true
+  local num = type(raw.value) == "number" and raw.value or 0
+  local val = stacks and clamp_float_int32(num) or clamp_int32(num)
+  if sig and sig.type == "fluid" and stacks then
+    stacks = false
+    val = clamp_int32(num)
+  end
+  return {
+    signal = sig,
+    comparator = comp,
+    value = val,
+    stacks = stacks,
+    pin_lmb = raw.pin_lmb == true,
+    pin_rmb = raw.pin_rmb == true,
+  }
+end
+
+local function cond_presets_equal(a, b)
+  local na = normalize_cond_preset(a)
+  local nb = normalize_cond_preset(b)
+  if not na or not nb then
+    return false
+  end
+  return na.comparator == nb.comparator
+    and na.stacks == nb.stacks
+    and na.value == nb.value
+    and signals_equal(na.signal, nb.signal)
+end
+
+local function copy_preset_list(list)
+  local out = {}
+  if not list then
+    return out
+  end
+  for _, p in ipairs(list) do
+    out[#out + 1] = {
+      signal = copy_signal_id(p.signal),
+      comparator = p.comparator,
+      value = p.value,
+      stacks = p.stacks == true,
+      pin_lmb = p.pin_lmb == true,
+      pin_rmb = p.pin_rmb == true,
+    }
+  end
+  return out
+end
+
+local function trim_presets_lru(list, limit)
+  while #list > limit do
+    local evict_idx = nil
+    for i = #list, 1, -1 do
+      if not (list[i].pin_lmb or list[i].pin_rmb) then
+        evict_idx = i
+        break
+      end
+    end
+    if not evict_idx then
+      break
+    end
+    table.remove(list, evict_idx)
+  end
+end
+
+local function get_player_cond_presets(player_index, bucket)
+  storage.condition_presets = storage.condition_presets or {}
+  local player_tbl = storage.condition_presets[player_index]
+  if not player_tbl then
+    player_tbl = {}
+    storage.condition_presets[player_index] = player_tbl
+  end
+  local raw_list = player_tbl[bucket]
+  if not raw_list then
+    raw_list = {}
+    player_tbl[bucket] = raw_list
+    return raw_list
+  end
+  local cleaned = {}
+  for _, item in ipairs(raw_list) do
+    local np = normalize_cond_preset(item)
+    if np then
+      local dup = nil
+      for _, ex in ipairs(cleaned) do
+        if cond_presets_equal(ex, np) then
+          dup = ex
+          break
+        end
+      end
+      if dup then
+        dup.pin_lmb = dup.pin_lmb or np.pin_lmb
+        dup.pin_rmb = dup.pin_rmb or np.pin_rmb
+      else
+        cleaned[#cleaned + 1] = np
+      end
     end
   end
-  table.insert(hist, 1, spec)
-  while #hist > MAX_VALUE_HISTORY do
-    table.remove(hist)
+  trim_presets_lru(cleaned, get_player_max_presets(player_index))
+  player_tbl[bucket] = cleaned
+  return cleaned
+end
+
+local function record_cond_preset(player_index, bucket, raw_preset)
+  if not bucket then
+    return
+  end
+  local np = normalize_cond_preset(raw_preset)
+  if not np then
+    return
+  end
+  if np.signal and not is_valid_signal(np.signal) then
+    return
+  end
+  local list = get_player_cond_presets(player_index, bucket)
+  local inherited_lmb = np.pin_lmb
+  local inherited_rmb = np.pin_rmb
+  for i = #list, 1, -1 do
+    if cond_presets_equal(list[i], np) then
+      inherited_lmb = inherited_lmb or list[i].pin_lmb
+      inherited_rmb = inherited_rmb or list[i].pin_rmb
+      table.remove(list, i)
+    end
+  end
+  np.pin_lmb = inherited_lmb == true
+  np.pin_rmb = inherited_rmb == true
+  table.insert(list, 1, np)
+  trim_presets_lru(list, get_player_max_presets(player_index))
+end
+
+local function remove_cond_preset(player_index, bucket, index)
+  if not (bucket and index) then
+    return
+  end
+  local list = get_player_cond_presets(player_index, bucket)
+  if index >= 1 and index <= #list then
+    table.remove(list, index)
   end
 end
 
-local function make_signal_richtext(sig_type, sig_name, quality)
-  if sig_type == "fluid" then
-    return "[fluid=" .. sig_name .. "]"
+local function toggle_preset_pin(player_index, bucket, index, which)
+  if not (bucket and index) then
+    return
   end
-  if is_quality_mod_active() and quality and quality ~= "normal" then
-    return "[item=" .. sig_name .. ",quality=" .. quality .. "]"
+  local list = get_player_cond_presets(player_index, bucket)
+  local target = list[index]
+  if not target then
+    return
   end
-  return "[item=" .. sig_name .. "]"
+  local field = (which == "lmb") and "pin_lmb" or "pin_rmb"
+  if target[field] then
+    target[field] = false
+  else
+    for _, p in ipairs(list) do
+      p[field] = false
+    end
+    target[field] = true
+  end
+end
+
+local function get_pinned_preset(player_index, bucket, which)
+  if not (player_index and bucket) then
+    return nil
+  end
+  local list = get_player_cond_presets(player_index, bucket)
+  local field = (which == "lmb") and "pin_lmb" or "pin_rmb"
+  for _, p in ipairs(list) do
+    if p[field] and (not p.signal or is_valid_signal(p.signal)) then
+      return p
+    end
+  end
+  return nil
+end
+
+local function try_bare_signal(name, quality)
+  if not name or name == "" then
+    return nil
+  end
+  local lower = string.lower(name)
+  local sc = SIGNAL_SHORTCUTS[lower]
+  if sc then
+    return { type = sc.type, name = sc.name }
+  end
+  local search_order = {
+    "virtual",
+    "item",
+    "fluid",
+    "entity",
+    "recipe",
+    "space-location",
+    "asteroid-chunk",
+    "quality",
+  }
+  for _, stype in ipairs(search_order) do
+    if get_signal_proto(stype, name) then
+      local sig = { type = stype, name = name }
+      if QUALITY_CAPABLE_SIG_TYPES[stype] and quality and prototypes.quality and prototypes.quality[quality] then
+        sig.quality = quality
+      end
+      return sig
+    end
+  end
+  local pref = "signal-" .. name
+  if get_signal_proto("virtual", pref) then
+    return { type = "virtual", name = pref }
+  end
+  return nil
+end
+
+local function parse_bracket_signal(inner)
+  local s = inner:match("^%s*(.-)%s*$")
+  if s == "" then
+    return nil
+  end
+  local img_spec = s:match("^img%s*=%s*(.+)$")
+  if img_spec then
+    local raw_t, raw_n = img_spec:match("^([^/%.]+)[/%.](.+)$")
+    if raw_t and raw_n then
+      local stype = RICH_TAG_TO_SIG_TYPE[string.lower(raw_t)]
+      if stype and get_signal_proto(stype, raw_n) then
+        return { type = stype, name = raw_n }
+      end
+    end
+    return nil
+  end
+
+  local base_part = s
+  local quality = nil
+  local comma_pos = s:find(",", 1, true)
+  if comma_pos then
+    base_part = s:sub(1, comma_pos - 1):match("^%s*(.-)%s*$")
+    local rest = s:sub(comma_pos + 1)
+    quality = rest:match("quality%s*=%s*([^,%s]+)")
+    if quality and (not prototypes.quality or not prototypes.quality[quality]) then
+      return nil
+    end
+  end
+
+  local eq_pos = base_part:find("=", 1, true)
+  if eq_pos then
+    local raw_t = base_part:sub(1, eq_pos - 1):match("^%s*(.-)%s*$")
+    local raw_n = base_part:sub(eq_pos + 1):match("^%s*(.-)%s*$")
+    local stype = RICH_TAG_TO_SIG_TYPE[string.lower(raw_t)]
+    if not stype or not get_signal_proto(stype, raw_n) then
+      return nil
+    end
+    local sig = { type = stype, name = raw_n }
+    if QUALITY_CAPABLE_SIG_TYPES[stype] and quality then
+      sig.quality = quality
+    end
+    return sig
+  end
+
+  return try_bare_signal(base_part, quality)
+end
+
+local function find_comparator_at(s, start_pos, anchor_start)
+  local best_pos, best_end, best_canon = nil, nil, nil
+  for _, entry in ipairs(COMP_PATTERNS) do
+    local p1, p2 = string.find(s, entry[1], start_pos, true)
+    if p1 then
+      if anchor_start then
+        if p1 == start_pos and (not best_end or p2 > best_end) then
+          best_pos, best_end, best_canon = p1, p2, entry[2]
+        end
+      else
+        if not best_pos or p1 < best_pos or (p1 == best_pos and p2 > best_end) then
+          best_pos, best_end, best_canon = p1, p2, entry[2]
+        end
+      end
+    end
+  end
+  return best_pos, best_end, best_canon
+end
+
+local function parse_condition_preset(text, default_allow_stacks)
+  if type(text) ~= "string" then
+    return nil
+  end
+  local s = text:match("^%s*(.-)%s*$")
+  if s == "" then
+    return nil
+  end
+
+  local sig = nil
+  local comp_start, comp_end, comp
+
+  if s:sub(1, 1) == "[" then
+    local close_idx = s:find("]", 2, true)
+    if not close_idx then
+      return nil
+    end
+    sig = parse_bracket_signal(s:sub(2, close_idx - 1))
+    if not sig then
+      return nil
+    end
+    local after = close_idx + 1
+    while after <= #s and s:sub(after, after):match("%s") do
+      after = after + 1
+    end
+    comp_start, comp_end, comp = find_comparator_at(s, after, true)
+  else
+    comp_start, comp_end, comp = find_comparator_at(s, 1, false)
+    if comp_start and comp_start > 1 then
+      local sig_prefix = s:sub(1, comp_start - 1):match("^%s*(.-)%s*$")
+      if sig_prefix ~= "" then
+        sig = try_bare_signal(sig_prefix, nil)
+        if not sig then
+          return nil
+        end
+      end
+    end
+  end
+
+  if not comp then
+    return nil
+  end
+
+  local val_str = s:sub(comp_end + 1):match("^%s*(.-)%s*$")
+  local allow_stacks = default_allow_stacks ~= false
+  if sig then
+    allow_stacks = (sig.type ~= "fluid")
+  end
+
+  local val_spec = parse_value_spec(val_str, allow_stacks)
+  if not val_spec then
+    return nil
+  end
+
+  return {
+    signal = sig,
+    comparator = comp,
+    value = val_spec.value,
+    stacks = val_spec.stacks,
+  }
+end
+
+local function find_entity_first_item_filter(entity, etype)
+  if etype == "logistic-container" then
+    return nil, nil
+  end
+  local fcount = entity.filter_slot_count or 0
+  for i = 1, fcount do
+    local ok, raw = pcall(function() return entity.get_filter(i) end)
+    if not ok then
+      break
+    end
+    local fname = context_search.extract_filter_name(raw)
+    if fname then
+      return fname, extract_filter_quality(raw)
+    end
+  end
+  return nil, nil
+end
+
+local function resolve_preset_target(preset, entity, etype, state, selected_q)
+  local active_cond = state and state.circuit_cond or nil
+  local active_sig = active_cond and active_cond.first_signal or nil
+
+  local target_sig = nil
+  if preset.signal then
+    target_sig = {
+      type = preset.signal.type,
+      name = preset.signal.name,
+      quality = preset.signal.quality,
+    }
+    if QUALITY_CAPABLE_SIG_TYPES[target_sig.type] and not target_sig.quality and is_quality_mod_active() then
+      target_sig.quality = selected_q
+    end
+  elseif active_sig and active_sig.name then
+    target_sig = {
+      type = active_sig.type or "item",
+      name = active_sig.name,
+      quality = active_sig.quality,
+    }
+  elseif etype == "pump" and state and state.fluid_filter then
+    target_sig = { type = "fluid", name = state.fluid_filter }
+  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" then
+    local fname, fq = find_entity_first_item_filter(entity, etype)
+    if fname then
+      target_sig = { type = "item", name = fname, quality = fq or selected_q }
+    end
+  end
+
+  local resolved_val = clamp_int32(preset.value)
+  local stack_size = nil
+  if preset.stacks then
+    local stack_item = nil
+    if target_sig and target_sig.type == "item" then
+      stack_item = target_sig.name
+    elseif active_sig and (active_sig.type or "item") == "item" and active_sig.name then
+      stack_item = active_sig.name
+    else
+      stack_item = find_entity_first_item_filter(entity, etype)
+    end
+    stack_size = (stack_item and prototypes.item[stack_item] and prototypes.item[stack_item].stack_size) or 50
+    resolved_val = clamp_int32(preset.value * stack_size)
+  end
+
+  return target_sig, resolved_val, stack_size
+end
+
+local function format_cond_preset_caption(preset)
+  local val_str = format_value_spec({ value = preset.value, stacks = preset.stacks }, false)
+  local core
+  if preset.signal then
+    core = make_signal_richtext(preset.signal.type, preset.signal.name, preset.signal.quality) .. preset.comparator .. val_str
+  else
+    core = preset.comparator .. val_str
+  end
+  local badges = ""
+  if preset.pin_lmb then
+    badges = badges .. "[color=#80d8ff]L[/color]"
+  end
+  if preset.pin_rmb then
+    badges = badges .. "[color=#ffd166]R[/color]"
+  end
+  if badges ~= "" then
+    return badges .. " " .. core
+  end
+  return core
+end
+
+local function estimate_chip_width(preset)
+  local val_str = format_value_spec({ value = preset.value, stacks = preset.stacks }, false)
+  local chars = #preset.comparator + #val_str
+  if preset.comparator ~= ">" and preset.comparator ~= "<" and preset.comparator ~= "=" then
+    chars = chars - 2
+  end
+  local w = 12 + chars * 7.5
+  if preset.signal then
+    w = w + 20
+  end
+  local badge_w = 0
+  if preset.pin_lmb then
+    badge_w = badge_w + 8
+  end
+  if preset.pin_rmb then
+    badge_w = badge_w + 8
+  end
+  if badge_w > 0 then
+    w = w + badge_w + 4
+  end
+  return w
+end
+
+local function build_cond_preset_tooltip(preset, target_sig, resolved_val)
+  local val_text = format_value_spec({ value = preset.value, stacks = preset.stacks }, true)
+  local sig_for_icon = preset.signal or target_sig
+  local base
+  if sig_for_icon and sig_for_icon.name then
+    local icon = make_signal_richtext(sig_for_icon.type, sig_for_icon.name, sig_for_icon.quality)
+    if preset.stacks then
+      base = {
+        "fewer-clicks.tooltip-cond-preset-apply-stacks",
+        icon,
+        preset.comparator,
+        val_text,
+        format_si_number(resolved_val, true),
+      }
+    else
+      base = {
+        "fewer-clicks.tooltip-cond-preset-apply",
+        icon,
+        preset.comparator,
+        format_si_number(resolved_val, true),
+      }
+    end
+  else
+    base = {
+      "fewer-clicks.tooltip-cond-preset-apply-nosig",
+      preset.comparator,
+      val_text,
+    }
+  end
+
+  local parts = { "", base }
+  if preset.pin_lmb then
+    parts[#parts + 1] = "\n"
+    parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-pinned-lmb" }
+  end
+  if preset.pin_rmb then
+    parts[#parts + 1] = "\n"
+    parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-pinned-rmb" }
+  end
+  parts[#parts + 1] = "\n"
+  parts[#parts + 1] = { "fewer-clicks.tooltip-cond-preset-footer" }
+  return parts
+end
+
+local function preset_matches_state(preset, state, entity, etype, selected_q)
+  if not (state and state.circuit_enabled and state.circuit_cond) then
+    return false
+  end
+  local cond = state.circuit_cond
+  if canon_comparator(cond.comparator) ~= preset.comparator then
+    return false
+  end
+  local c_sig = cond.first_signal
+  if not (c_sig and c_sig.name) then
+    return false
+  end
+  if preset.signal then
+    if (c_sig.type or "item") ~= preset.signal.type or c_sig.name ~= preset.signal.name then
+      return false
+    end
+    if preset.signal.quality and (c_sig.quality or "normal") ~= preset.signal.quality then
+      return false
+    end
+  end
+  local _, resolved_val = resolve_preset_target(preset, entity, etype, state, selected_q)
+  return (cond.constant or 0) == resolved_val
 end
 
 local function join_lines_chunked(lines)
@@ -1014,33 +1749,179 @@ local function build_block_ingredients_tooltip(player, entity, list, include_int
   return join_lines_chunked(lines)
 end
 
-local function build_tooltip(player, etype, mapping, cond_target, sig_type, sig_name, can_filter, reasons, selected_q, recipe_preview)
-  local proto = prototypes[sig_type] and prototypes[sig_type][sig_name]
+local function get_default_fallback_preset(player, etype, cond_target, sig_type, slot)
+  if etype == "pump" and slot == "primary" then
+    local settings = player.mod_settings
+    return {
+      comparator = canon_comparator(settings["fewer-clicks-pump-default-comparator"].value),
+      value = settings["fewer-clicks-pump-default-constant"].value,
+      stacks = false,
+    }
+  end
+  if cond_target == "logistic" then
+    if slot == "primary" then
+      return { comparator = "<", value = 1, stacks = true }
+    end
+    return { comparator = ">", value = 0, stacks = false }
+  end
+  if slot == "primary" then
+    return { comparator = ">", value = 0, stacks = false }
+  end
+  if sig_type == "fluid" then
+    return { comparator = "<", value = 25000, stacks = false }
+  end
+  return { comparator = "<", value = 1, stacks = true }
+end
+
+local function compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
+  local target_sig
+  if preset.signal then
+    target_sig = {
+      type = preset.signal.type,
+      name = preset.signal.name,
+      quality = preset.signal.quality,
+    }
+    if QUALITY_CAPABLE_SIG_TYPES[target_sig.type] and not target_sig.quality and is_quality_mod_active() then
+      target_sig.quality = selected_q
+    end
+  else
+    target_sig = { type = sig_type, name = sig_name }
+    if QUALITY_CAPABLE_SIG_TYPES[sig_type] and is_quality_mod_active() and selected_q then
+      target_sig.quality = selected_q
+    end
+  end
+
+  local resolved_val = clamp_int32(preset.value)
+  if preset.stacks then
+    local stack_item = nil
+    if sig_type == "item" and sig_name then
+      stack_item = sig_name
+    elseif target_sig.type == "item" and target_sig.name then
+      stack_item = target_sig.name
+    end
+    local stack_size = (stack_item and prototypes.item[stack_item] and prototypes.item[stack_item].stack_size) or 50
+    resolved_val = clamp_int32(preset.value * stack_size)
+  end
+  return target_sig, resolved_val
+end
+
+local function resolve_candidate_preset_action(player, entity, mapping, cond_target, sig_type, sig_name, selected_q, preset)
+  local target_sig, resolved_val = compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
+  local target = cond_target
+  if not target then
+    return false
+  end
+  return set_entity_condition(
+    entity,
+    mapping,
+    target,
+    target_sig.type,
+    target_sig.name,
+    preset.comparator,
+    resolved_val,
+    target_sig.quality
+  )
+end
+
+local function format_preset_action_text(preset, sig_type, sig_name, selected_q)
+  local target_sig, resolved_val = compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
+  local val_str
+  if preset.stacks then
+    local raw_str = format_value_spec({ value = preset.value, stacks = true }, true)
+    val_str = raw_str .. " (" .. format_si_number(resolved_val, true) .. ")"
+  else
+    val_str = format_si_number(resolved_val, true)
+  end
+  if preset.signal then
+    local icon = make_signal_richtext(target_sig.type, target_sig.name, target_sig.quality)
+    return icon .. " " .. preset.comparator .. " " .. val_str
+  end
+  return preset.comparator .. " " .. val_str
+end
+
+local function build_tooltip(player, etype, mapping, state, sig_type, sig_name, can_filter, reasons, selected_q, recipe_preview)
+  local proto = get_signal_proto(sig_type, sig_name)
   local label = proto and proto.localised_name or sig_name
   local icon = make_signal_richtext(sig_type, sig_name, selected_q)
+  local cond_target = state and state.cond_target or nil
+  local is_connected = state and state.is_connected == true
+  local net_label = (cond_target == "logistic")
+    and { "fewer-clicks.network-logistic" }
+    or { "fewer-clicks.network-circuit" }
+  local bucket = get_preset_bucket(etype)
   local base = label
-  if mapping and mapping.generic then
-    local stack = (sig_type == "item" and prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-    if cond_target == "logistic" then
-      base = { "fewer-clicks.tooltip-generic-logistic", icon, label, format_si_number(stack, true) }
-    else
-      local shift_val = (sig_type == "fluid") and 25000 or stack
-      base = { "fewer-clicks.tooltip-generic-circuit", icon, label, format_si_number(shift_val, true) }
-    end
+
+  if (mapping and mapping.generic) or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and not can_filter) then
+    local p_lmb = get_pinned_preset(player.index, bucket, "lmb")
+      or get_default_fallback_preset(player, etype, cond_target or "circuit", sig_type, "primary")
+    local p_rmb = get_pinned_preset(player.index, bucket, "rmb")
+      or get_default_fallback_preset(player, etype, cond_target or "circuit", sig_type, "secondary")
+    base = {
+      "fewer-clicks.tooltip-cond-only",
+      icon,
+      label,
+      net_label,
+      format_preset_action_text(p_lmb, sig_type, sig_name, selected_q),
+      format_preset_action_text(p_rmb, sig_type, sig_name, selected_q),
+    }
   elseif etype == "inserter" then
-    local stack = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-    if can_filter then
-      base = { "fewer-clicks.tooltip-inserter-filter", icon, label, tostring(stack) }
+    if is_connected then
+      local p_rmb = get_pinned_preset(player.index, bucket, "rmb")
+        or get_default_fallback_preset(player, etype, cond_target, "item", "primary")
+      local p_srmb = get_pinned_preset(player.index, bucket, "lmb")
+        or get_default_fallback_preset(player, etype, cond_target, "item", "secondary")
+      base = {
+        "fewer-clicks.tooltip-inserter-filter",
+        icon,
+        label,
+        net_label,
+        format_preset_action_text(p_rmb, "item", sig_name, selected_q),
+        format_preset_action_text(p_srmb, "item", sig_name, selected_q),
+      }
     else
-      base = { "fewer-clicks.tooltip-inserter-circuit-only", icon, label, tostring(stack) }
+      base = { "fewer-clicks.tooltip-inserter-filter-only", icon, label }
     end
   elseif etype == "pump" then
-    local settings = player.mod_settings
-    local comp = settings["fewer-clicks-pump-default-comparator"].value
-    local const = settings["fewer-clicks-pump-default-constant"].value
-    base = { "fewer-clicks.tooltip-pump", icon, label, comp, format_si_number(const, true) }
+    if not is_connected or cond_target == "logistic" then
+      base = { "fewer-clicks.tooltip-pump-filter-only", icon, label }
+    else
+      local p_lmb = get_pinned_preset(player.index, "pump", "lmb")
+        or get_default_fallback_preset(player, "pump", "circuit", "fluid", "primary")
+      local p_rmb = get_pinned_preset(player.index, "pump", "rmb")
+      if p_rmb then
+        base = {
+          "fewer-clicks.tooltip-pump-rmb-preset",
+          icon,
+          label,
+          format_preset_action_text(p_lmb, "fluid", sig_name, selected_q),
+          format_preset_action_text(p_rmb, "fluid", sig_name, selected_q),
+        }
+      else
+        base = {
+          "fewer-clicks.tooltip-pump",
+          icon,
+          label,
+          format_preset_action_text(p_lmb, "fluid", sig_name, selected_q),
+        }
+      end
+    end
   elseif etype == "loader" or etype == "loader-1x1" then
-    base = { "fewer-clicks.tooltip-loader", icon, label }
+    if is_connected then
+      local p_rmb = get_pinned_preset(player.index, bucket, "rmb")
+        or get_default_fallback_preset(player, etype, cond_target, "item", "primary")
+      local p_srmb = get_pinned_preset(player.index, bucket, "lmb")
+        or get_default_fallback_preset(player, etype, cond_target, "item", "secondary")
+      base = {
+        "fewer-clicks.tooltip-loader",
+        icon,
+        label,
+        net_label,
+        format_preset_action_text(p_rmb, "item", sig_name, selected_q),
+        format_preset_action_text(p_srmb, "item", sig_name, selected_q),
+      }
+    else
+      base = { "fewer-clicks.tooltip-loader-filter-only", icon, label }
+    end
   elseif etype == "splitter" or etype == "lane-splitter" then
     base = { "fewer-clicks.tooltip-splitter", icon, label }
   elseif etype == "logistic-container" then
@@ -1116,28 +1997,36 @@ function M.render(player, entity)
 
   local net_ing, all_ing = nil, nil
   local station_summary = nil
+  local reservoir_prob = nil
   if etype == "constant-combinator" then
     net_ing, all_ing = context_search.find_nearby_block_ingredients(entity, radius)
-    station_summary = station_stacks.analyze(entity)
-  end
-
-  if station_summary then
-    storage.open_station_combinators = storage.open_station_combinators or {}
-    storage.open_station_combinators[player.index] = {
-      entity = entity,
-      sig = station_summary.signature,
-    }
-    M.sync_tick_handler()
+    local panel_sig
+    station_summary, reservoir_prob, panel_sig = compute_station_panel_state(player, entity)
+    if station_summary or reservoir_prob then
+      storage.open_station_combinators = storage.open_station_combinators or {}
+      storage.open_station_combinators[player.index] = {
+        entity = entity,
+        sig = panel_sig,
+      }
+      M.sync_tick_handler()
+    else
+      clear_open_station_combinator(player.index)
+    end
   else
     clear_open_station_combinator(player.index)
   end
 
+  local can_cond_ui = supports_condition_ui(etype, mapping)
+  local show_condition_bar = can_cond_ui and state.is_connected == true
+
   if #candidates == 0
     and not active_sig_name
+    and not show_condition_bar
     and not next(state.active_filters)
     and not next(state.active_signal_set)
     and not (all_ing and #all_ing > 0)
     and not station_summary
+    and not reservoir_prob
   then
     return
   end
@@ -1258,7 +2147,7 @@ function M.render(player, entity)
         style = btn_style,
         number = btn_number,
         raise_hover_events = true,
-        tooltip = build_tooltip(player, etype, mapping, state.cond_target, cand.type, cand.name, state.has_filter_slots, cand.reasons, selected_q, recipe_preview),
+        tooltip = build_tooltip(player, etype, mapping, state, cand.type, cand.name, state.has_filter_slots, cand.reasons, selected_q, recipe_preview),
         tags = {
           mod = "fewer-clicks",
           action = "pick",
@@ -1344,7 +2233,7 @@ function M.render(player, entity)
       end
     end
 
-    if station_summary then
+    if station_summary or reservoir_prob then
       local s_flow = frame.add({
         type = "flow",
         name = STATION_STACKS_FLOW_NAME,
@@ -1353,137 +2242,73 @@ function M.render(player, entity)
       s_flow.style.top_margin = 4
       local sep = s_flow.add({ type = "line", direction = "horizontal" })
       sep.style.bottom_margin = 2
-      local lbl = s_flow.add({
-        type = "label",
-        name = STATION_STACKS_LABEL_NAME,
-        style = "bold_label",
-        caption = station_stacks.format_caption(station_summary),
-        tooltip = station_stacks.format_tooltip(station_summary),
-      })
-      lbl.style.font_color = { 255, 230, 192 }
+      if station_summary then
+        local lbl = s_flow.add({
+          type = "label",
+          name = STATION_STACKS_LABEL_NAME,
+          style = "bold_label",
+          caption = station_stacks.format_caption(station_summary),
+          tooltip = station_stacks.format_tooltip(station_summary),
+        })
+        lbl.style.font_color = { 255, 230, 192 }
+      end
+      if reservoir_prob then
+        local wlbl = s_flow.add({
+          type = "label",
+          name = STATION_WARNING_LABEL_NAME,
+          style = "bold_label",
+          caption = station_check.format_panel_warning(reservoir_prob),
+          tooltip = station_check.build_alert_message(reservoir_prob),
+        })
+        wlbl.style.font_color = { 255, 115, 100 }
+      end
     end
   end
 
-  -- Compact quick-tweak bar shown when a circuit or logistic condition is active.
-  if (etype == "inserter" or etype == "pump" or mapping.generic) and active_sig_name then
-    local cond = state.circuit_cond
-    local cur_comp = cond.comparator or "<"
-    local sig_type = active_sig.type or "item"
-    local active_icon = make_signal_richtext(sig_type, active_sig_name, active_sig.quality or selected_q)
-
-    local comp_flow = frame.add({ type = "flow", direction = "horizontal" })
-    comp_flow.style.top_margin = 4
-    comp_flow.style.horizontal_spacing = 2
-    for _, op in ipairs(COMP_OPTIONS) do
-      make_chip_button(
-        comp_flow,
-        op,
-        { "fewer-clicks.tooltip-set-comparator", active_icon, op },
-        { mod = "fewer-clicks", action = "set_comp", comp = op },
-        cur_comp == op
-      )
-    end
-    make_chip_button(
-      comp_flow,
-      "×",
-      { "fewer-clicks.tooltip-clear-circuit", active_icon },
-      { mod = "fewer-clicks", action = "clear_circuit" },
-      false
-    )
-
-    local const_flow = frame.add({ type = "flow", direction = "horizontal" })
-    const_flow.style.top_margin = 2
-    const_flow.style.horizontal_spacing = 2
-    local cur_const = cond.constant or 0
-
-    if etype == "pump" or sig_type == "fluid" then
-      local presets = {
-        { label = "0", val = 0 },
-        { label = "1k", val = 1000 },
-        { label = "25k", val = 25000 },
-      }
-      for _, p in ipairs(presets) do
-        make_chip_button(
-          const_flow,
-          p.label,
-          { "fewer-clicks.tooltip-set-constant", active_icon, format_si_number(p.val, true) },
-          { mod = "fewer-clicks", action = "set_const", val = p.val },
-          cur_const == p.val
-        )
-      end
-    else
-      local stack = (prototypes.item[active_sig_name] and prototypes.item[active_sig_name].stack_size) or 50
-      local presets = {
-        { label = "0", val = 0 },
-        { label = "1×", val = stack },
-        { label = "5×", val = 5 * stack },
-      }
-      for _, p in ipairs(presets) do
-        make_chip_button(
-          const_flow,
-          p.label,
-          { "fewer-clicks.tooltip-set-constant", active_icon, format_si_number(p.val, true) },
-          { mod = "fewer-clicks", action = "set_const", val = p.val },
-          cur_const == p.val
-        )
-      end
-    end
-
-    local sig_kind = (etype == "pump" or sig_type == "fluid") and "fluid" or "item"
-    local cond_buf = get_player_cond_constants(player.index)[sig_kind]
-    local tf_text = format_si_number(cur_const, true)
-    if sig_kind == "item" and cond_buf and cond_buf.current and cond_buf.current.stacks and cur_const ~= 0 then
-      if resolve_value_spec(cond_buf.current, "item", active_sig_name) == cur_const then
-        tf_text = format_value_spec(cond_buf.current, true)
-      end
-    end
-
+  -- Unified condition preset bar (input + per-entity-type preset chips).
+  if show_condition_bar then
+    local bucket = get_preset_bucket(etype)
     local input_flow = frame.add({ type = "flow", direction = "horizontal" })
-    input_flow.style.top_margin = 3
+    input_flow.style.top_margin = 4
     input_flow.style.vertical_align = "center"
-    input_flow.style.horizontal_spacing = 2
 
     local tf = input_flow.add({
       type = "textfield",
-      text = tf_text,
+      text = "",
+      icon_selector = true,
       lose_focus_on_confirm = true,
-      tooltip = { "fewer-clicks.tooltip-cond-const-input-" .. sig_kind },
-      tags = { mod = "fewer-clicks", action = "cond_const_input", kind = sig_kind },
+      tooltip = { "fewer-clicks.tooltip-cond-preset-input" },
+      tags = { mod = "fewer-clicks", action = "cond_preset_input", bucket = bucket },
     })
-    tf.style.width = 70
+    tf.style.width = 164
 
-    make_chip_button(
-      input_flow,
-      { "fewer-clicks.btn-save-const" },
-      { "fewer-clicks.tooltip-cond-const-save" },
-      { mod = "fewer-clicks", action = "cond_const_save", kind = sig_kind },
-      false
-    )
+    local presets = get_player_cond_presets(player.index, bucket)
+    if #presets > 0 then
+      local cur_row = nil
+      local row_width = 0
+      local max_row_width = 168
+      for i, p in ipairs(presets) do
+        if not p.signal or is_valid_signal(p.signal) then
+          local w = estimate_chip_width(p)
+          if not cur_row or (row_width > 0 and row_width + 2 + w > max_row_width) then
+            cur_row = frame.add({ type = "flow", direction = "horizontal" })
+            cur_row.style.top_margin = 2
+            cur_row.style.horizontal_spacing = 2
+            row_width = 0
+          else
+            row_width = row_width + 2
+          end
+          row_width = row_width + w
 
-    if cond_buf and cond_buf.history and #cond_buf.history > 0 then
-      local buf_flow = frame.add({ type = "flow", direction = "horizontal" })
-      buf_flow.style.top_margin = 2
-      buf_flow.style.horizontal_spacing = 2
-      for _, hspec in ipairs(cond_buf.history) do
-        local resolved = resolve_value_spec(hspec, sig_type, active_sig_name)
-        local chip_tip
-        if hspec.stacks then
-          chip_tip = {
-            "fewer-clicks.tooltip-cond-const-preset-stacks",
-            active_icon,
-            format_value_spec(hspec, true),
-            format_si_number(resolved, true),
-          }
-        else
-          chip_tip = { "fewer-clicks.tooltip-cond-const-preset", active_icon, format_si_number(hspec.value, true) }
+          local target_sig, resolved_val = resolve_preset_target(p, entity, etype, state, selected_q)
+          make_chip_button(
+            cur_row,
+            format_cond_preset_caption(p),
+            build_cond_preset_tooltip(p, target_sig, resolved_val),
+            { mod = "fewer-clicks", action = "cond_preset_apply", bucket = bucket, index = i },
+            preset_matches_state(p, state, entity, etype, selected_q)
+          )
         end
-        make_chip_button(
-          buf_flow,
-          format_value_spec(hspec, false),
-          chip_tip,
-          { mod = "fewer-clicks", action = "cond_const_preset", kind = sig_kind, val = hspec.value, stacks = hspec.stacks },
-          cur_const == resolved
-        )
       end
     end
   end
@@ -1537,12 +2362,23 @@ local function set_entity_condition(entity, mapping, cond_target, sig_type, sig_
   if not (cb and cb.valid) then
     return false
   end
-  local sig = { type = sig_type, name = sig_name }
-  if sig_type == "item" and is_quality_mod_active() and quality then
-    sig.quality = quality
+  local sig = nil
+  if sig_name and sig_name ~= "" then
+    local stype = sig_type or "item"
+    sig = { type = stype, name = sig_name }
+    if QUALITY_CAPABLE_SIG_TYPES[stype] and is_quality_mod_active() and quality then
+      sig.quality = quality
+    end
+  end
+  local allow_logistic = sig ~= nil and (
+    sig.type == "item"
+    or (sig.type == "virtual" and (sig.name == "signal-anything" or sig.name == "signal-everything"))
+  )
+  if cond_target == "logistic" and (not allow_logistic or (mapping and mapping.condition_only)) then
+    return false
   end
   local ok = pcall(function()
-    if cond_target == "logistic" and sig_type == "item" and not (mapping and mapping.condition_only) then
+    if cond_target == "logistic" then
       cb.connect_to_logistic_network = true
       cb.logistic_condition = {
         first_signal = sig,
@@ -1633,99 +2469,98 @@ local function handle_pick(player, entity, etype, mapping, tags, event)
   local is_left = event.button == defines.mouse_button_type.left
   local is_right = event.button == defines.mouse_button_type.right
 
-  if mapping and mapping.generic then
+  if (mapping and mapping.generic)
+    or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and (entity.filter_slot_count or 0) <= 0)
+  then
+    local on_off = read_on_off_state(entity, mapping)
+    local target = on_off.cond_target
+    if on_off.is_connected and target then
+      local bucket = get_preset_bucket(etype)
+      if is_left then
+        local preset = get_pinned_preset(player.index, bucket, "lmb")
+          or get_default_fallback_preset(player, etype, target, sig_type, "primary")
+        resolve_candidate_preset_action(player, entity, mapping, target, sig_type, sig_name, selected_q, preset)
+      elseif is_right then
+        if event.shift then
+          clear_entity_condition(entity, mapping, target)
+        else
+          local preset = get_pinned_preset(player.index, bucket, "rmb")
+            or get_default_fallback_preset(player, etype, target, sig_type, "secondary")
+          resolve_candidate_preset_action(player, entity, mapping, target, sig_type, sig_name, selected_q, preset)
+        end
+      end
+    end
+  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" then
     local on_off = read_on_off_state(entity, mapping)
     local target = on_off.cond_target
     if is_left then
-      local comp, const = ">", 0
-      if event.shift then
-        comp = "<"
-        if sig_type == "fluid" then
-          const = 25000
-        else
-          const = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-        end
-      end
-      set_entity_condition(entity, mapping, target, sig_type, sig_name, comp, const, selected_q)
-    elseif is_right then
-      if event.shift then
-        clear_entity_condition(entity, mapping, target)
-      else
-        local cond = (target == "logistic") and on_off.logistic_cond or on_off.circuit_cond
-        local same_sig = cond and cond.first_signal
-          and cond.first_signal.name == sig_name
-          and (cond.first_signal.type or "item") == sig_type
-        local flipped = cond and FLIP_COMPARATOR[cond.comparator]
-        if same_sig and flipped then
-          set_entity_condition(
-            entity,
-            mapping,
-            target,
-            sig_type,
-            sig_name,
-            flipped,
-            cond.constant or 0,
-            cond.first_signal.quality or selected_q
-          )
-        elseif target == "logistic" then
-          local stack = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-          set_entity_condition(entity, mapping, target, sig_type, sig_name, "<", stack, selected_q)
-        else
-          set_entity_condition(entity, mapping, target, sig_type, sig_name, "<", 0, selected_q)
-        end
-      end
-    end
-  elseif etype == "inserter" then
-    local can_filter = (entity.filter_slot_count or 0) > 0
-    local target = read_on_off_state(entity, mapping).cond_target
-    if can_filter and is_left then
       toggle_slot_filter(entity, etype, sig_name, selected_q)
-    elseif (not can_filter and is_left) or (can_filter and is_right) then
-      local comp, const = ">", 0
+    elseif is_right and on_off.is_connected and target then
+      local bucket = get_preset_bucket(etype)
+      local preset
       if event.shift then
-        local stack = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-        comp, const = "<", stack
+        preset = get_pinned_preset(player.index, bucket, "lmb")
+          or get_default_fallback_preset(player, etype, target, "item", "secondary")
+      else
+        preset = get_pinned_preset(player.index, bucket, "rmb")
+          or get_default_fallback_preset(player, etype, target, "item", "primary")
       end
-      set_entity_condition(entity, mapping, target, "item", sig_name, comp, const, selected_q)
-    elseif not can_filter and is_right then
-      local stack = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-      set_entity_condition(entity, mapping, target, "item", sig_name, "<", stack, selected_q)
+      resolve_candidate_preset_action(player, entity, mapping, target, "item", sig_name, selected_q, preset)
     end
   elseif etype == "pump" then
-    local settings = player.mod_settings
-    local def_comp = settings["fewer-clicks-pump-default-comparator"].value
-    local def_const = settings["fewer-clicks-pump-default-constant"].value
-    local do_filter = settings["fewer-clicks-pump-set-filter"].value
-
-    if is_left then
-      if do_filter and (entity.fluids_count or 0) >= 1 then
-        pcall(function() entity.set_fluid_filter(1, sig_name) end)
-      end
-      set_entity_condition(entity, mapping, "circuit", "fluid", sig_name, def_comp, def_const)
-    elseif is_right then
-      if event.shift then
-        if (entity.fluids_count or 0) >= 1 then
+    local on_off = read_on_off_state(entity, mapping)
+    local target = on_off.cond_target
+    if not on_off.is_connected or target == "logistic" then
+      if (entity.fluids_count or 0) >= 1 then
+        if is_left then
+          pcall(function()
+            local cur = entity.get_fluid_filter(1)
+            if cur and cur.name == sig_name then
+              entity.set_fluid_filter(1, nil)
+            else
+              entity.set_fluid_filter(1, sig_name)
+            end
+          end)
+        elseif is_right and event.shift then
           pcall(function() entity.set_fluid_filter(1, nil) end)
         end
-        clear_entity_condition(entity, mapping, "circuit")
-      else
-        local state = get_active_state(entity, etype, mapping, selected_q)
-        local cond = state.circuit_cond
-        local same_filter = state.fluid_filter == sig_name
-        local same_sig = state.circuit_enabled and cond and cond.first_signal and cond.first_signal.name == sig_name
-        local flipped = cond and FLIP_COMPARATOR[cond.comparator]
-        if same_filter and same_sig and flipped then
-          set_entity_condition(entity, mapping, "circuit", "fluid", sig_name, flipped, cond.constant or 0)
-        elseif (entity.fluids_count or 0) >= 1 then
+      end
+    else
+      local do_filter = player.mod_settings["fewer-clicks-pump-set-filter"].value
+      if is_left then
+        if do_filter and (entity.fluids_count or 0) >= 1 then
           pcall(function() entity.set_fluid_filter(1, sig_name) end)
         end
+        local preset = get_pinned_preset(player.index, "pump", "lmb")
+          or get_default_fallback_preset(player, "pump", "circuit", "fluid", "primary")
+        resolve_candidate_preset_action(player, entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
+      elseif is_right then
+        if event.shift then
+          if (entity.fluids_count or 0) >= 1 then
+            pcall(function() entity.set_fluid_filter(1, nil) end)
+          end
+          clear_entity_condition(entity, mapping, "circuit")
+        else
+          local pinned_rmb = get_pinned_preset(player.index, "pump", "rmb")
+          if pinned_rmb then
+            if do_filter and (entity.fluids_count or 0) >= 1 then
+              pcall(function() entity.set_fluid_filter(1, sig_name) end)
+            end
+            resolve_candidate_preset_action(player, entity, mapping, "circuit", "fluid", sig_name, selected_q, pinned_rmb)
+          else
+            local state = get_active_state(entity, etype, mapping, selected_q)
+            local cond = state.circuit_cond
+            local same_filter = state.fluid_filter == sig_name
+            local same_sig = state.circuit_enabled and cond and cond.first_signal and cond.first_signal.name == sig_name
+            local flipped = cond and FLIP_COMPARATOR[cond.comparator]
+            if same_filter and same_sig and flipped then
+              set_entity_condition(entity, mapping, "circuit", "fluid", sig_name, flipped, cond.constant or 0)
+            elseif (entity.fluids_count or 0) >= 1 then
+              pcall(function() entity.set_fluid_filter(1, sig_name) end)
+            end
+          end
+        end
       end
-    end
-  elseif etype == "loader" or etype == "loader-1x1" then
-    if is_left then
-      toggle_slot_filter(entity, etype, sig_name, selected_q)
-    elseif is_right then
-      set_entity_condition(entity, mapping, "circuit", "item", sig_name, ">", 0, selected_q)
     end
   elseif etype == "splitter" or etype == "lane-splitter" then
     if is_left then
@@ -1921,55 +2756,157 @@ local function handle_pick(player, entity, etype, mapping, tags, event)
   context_search.record_recent(storage, player.index, sig_type, sig_name)
 end
 
-local function apply_cond_const_to_open_entity(player_index, spec)
+local function read_condition_snapshot(entity, etype, mapping, selected_q)
+  local state = get_active_state(entity, etype, mapping, selected_q)
+  local cond = state.circuit_cond
+  local sig = cond and cond.first_signal or nil
+  return {
+    unit_number = entity.unit_number,
+    cond_target = state.cond_target,
+    enabled = state.circuit_enabled == true,
+    sig_type = sig and (sig.type or "item") or nil,
+    sig_name = sig and sig.name or nil,
+    sig_quality = sig and sig.quality or nil,
+    comparator = cond and canon_comparator(cond.comparator) or nil,
+    constant = (cond and cond.constant) or 0,
+  }
+end
+
+update_open_cond_snapshot = function(player, entity, etype, mapping)
+  storage.open_cond_snapshots = storage.open_cond_snapshots or {}
+  if supports_condition_ui(etype, mapping) then
+    storage.open_cond_snapshots[player.index] = read_condition_snapshot(
+      entity, etype, mapping, get_player_quality(player)
+    )
+  else
+    storage.open_cond_snapshots[player.index] = nil
+  end
+end
+
+local function capture_raw_condition_state(entity, mapping, cond_target)
+  local cb = entity.get_control_behavior()
+  if not (cb and cb.valid) then
+    return nil
+  end
+  local raw_cond = nil
+  local raw_enabled = false
+  pcall(function()
+    if cond_target == "logistic" and not (mapping and mapping.condition_only) then
+      raw_enabled = cb.connect_to_logistic_network == true
+      raw_cond = cb.logistic_condition
+    else
+      if mapping and mapping.enable_field then
+        raw_enabled = cb[mapping.enable_field] == true
+      elseif not (mapping and mapping.condition_only) then
+        raw_enabled = cb.circuit_enable_disable == true
+      end
+      raw_cond = cb.circuit_condition
+    end
+  end)
+  return { cond = raw_cond, enabled = raw_enabled }
+end
+
+local function restore_raw_condition_state(rec)
+  if not (rec and rec.entity and rec.entity.valid) then
+    return
+  end
+  local cb = rec.entity.get_control_behavior()
+  if not (cb and cb.valid) then
+    return
+  end
+  pcall(function()
+    if rec.cond_target == "logistic" and not (rec.mapping and rec.mapping.condition_only) then
+      cb.connect_to_logistic_network = rec.prev_enabled == true
+      cb.logistic_condition = rec.prev_cond
+    else
+      if rec.mapping and rec.mapping.enable_field then
+        cb[rec.mapping.enable_field] = rec.prev_enabled == true
+      elseif not (rec.mapping and rec.mapping.condition_only) then
+        cb.circuit_enable_disable = rec.prev_enabled == true
+      end
+      cb.circuit_condition = rec.prev_cond
+    end
+  end)
+end
+
+local function apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
+  local selected_q = get_player_quality(player)
+  local state = get_active_state(entity, etype, mapping, selected_q)
+  if not (state.is_connected and state.cond_target) then
+    return false
+  end
+  local target_sig, resolved_val = resolve_preset_target(preset, entity, etype, state, selected_q)
+  local ok = set_entity_condition(
+    entity,
+    mapping,
+    state.cond_target,
+    target_sig and target_sig.type or nil,
+    target_sig and target_sig.name or nil,
+    preset.comparator,
+    resolved_val,
+    target_sig and target_sig.quality or nil
+  )
+  update_open_cond_snapshot(player, entity, etype, mapping)
+  return ok
+end
+
+local function commit_cond_preset_text(player_index, bucket, text, save_rollback_tick)
   local player = game.get_player(player_index)
   local entity = storage.open_gui_entity and storage.open_gui_entity[player_index]
   if not (player and player.valid and entity and entity.valid) then
-    return
+    return false
   end
   local mapping, etype = get_gui_mapping(entity)
-  if not mapping then
-    return
+  if not (mapping and supports_condition_ui(etype, mapping)) then
+    return false
   end
-  local selected_q = get_player_quality(player)
-  local state = get_active_state(entity, etype, mapping, selected_q)
-  local cond = state.circuit_cond
-  if cond and cond.first_signal and cond.first_signal.name then
-    local stype = cond.first_signal.type or "item"
-    local sname = cond.first_signal.name
-    local resolved = resolve_value_spec(spec, stype, sname)
-    set_entity_condition(
-      entity,
-      mapping,
-      state.cond_target,
-      stype,
-      sname,
-      cond.comparator or ">",
-      resolved,
-      cond.first_signal.quality or selected_q
-    )
+  local preset = parse_condition_preset(text, etype ~= "pump")
+  if not preset then
+    return false
   end
+
+  local target_bucket = bucket or get_preset_bucket(etype)
+  if save_rollback_tick then
+    local on_off = read_on_off_state(entity, mapping)
+    local raw = capture_raw_condition_state(entity, mapping, on_off.cond_target)
+    if raw then
+      storage.last_close_commit = storage.last_close_commit or {}
+      storage.last_close_commit[player_index] = {
+        tick = save_rollback_tick,
+        entity = entity,
+        mapping = mapping,
+        cond_target = on_off.cond_target,
+        prev_cond = raw.cond,
+        prev_enabled = raw.enabled,
+        bucket = target_bucket,
+        prev_presets = copy_preset_list(get_player_cond_presets(player_index, target_bucket)),
+      }
+    end
+  end
+
+  apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
+  record_cond_preset(player_index, target_bucket, preset)
+  return true
 end
 
-local function commit_textfield_value(player_index, action, kind, spec)
-  if action == "comb_val_input" then
-    record_comb_value(player_index, kind, spec)
-  elseif action == "cond_const_input" then
-    record_cond_const(player_index, kind, spec)
-    apply_cond_const_to_open_entity(player_index, spec)
-  end
-end
-
-local function commit_dirty_textfield(player_index, should_render)
+local function commit_dirty_textfield(player_index, should_render, close_tick)
   local dirty = storage.dirty_textfields and storage.dirty_textfields[player_index]
   if not dirty then
-    return false
+    return false, nil
   end
   storage.dirty_textfields[player_index] = nil
   if storage.focused_textfield then
     storage.focused_textfield[player_index] = nil
   end
-  commit_textfield_value(player_index, dirty.action, dirty.kind, dirty.value)
+
+  local committed = false
+  if dirty.action == "comb_val_input" and dirty.value then
+    record_comb_value(player_index, dirty.kind, dirty.value)
+    committed = true
+  elseif dirty.action == "cond_preset_input" then
+    committed = commit_cond_preset_text(player_index, dirty.bucket, dirty.text, close_tick)
+  end
+
   if should_render then
     local player = game.get_player(player_index)
     local entity = storage.open_gui_entity and storage.open_gui_entity[player_index]
@@ -1977,7 +2914,7 @@ local function commit_dirty_textfield(player_index, should_render)
       M.render(player, entity)
     end
   end
-  return true
+  return committed, dirty.action
 end
 
 function M.on_gui_opened(event)
@@ -1995,23 +2932,30 @@ function M.on_gui_opened(event)
     storage.open_gui_entity[player.index] = nil
     storage.open_cond_snapshots[player.index] = nil
     clear_open_station_combinator(player.index)
+    clear_open_cond_watch(player.index)
     destroy_panel(player)
     return
+  end
+
+  local raw_etype = effective_type(entity)
+  local raw_map = ENTITY_GUI_MAP[raw_etype] or GENERIC_ON_OFF_GUI_MAP[raw_etype]
+  if raw_map then
+    local on_off = read_on_off_state(entity, raw_map)
+    storage.open_cond_watch = storage.open_cond_watch or {}
+    storage.open_cond_watch[player.index] = {
+      entity = entity,
+      connected = on_off.is_connected,
+      target = on_off.cond_target,
+    }
+    M.sync_tick_handler()
+  else
+    clear_open_cond_watch(player.index)
   end
 
   local mapping, etype = get_gui_mapping(entity)
   if mapping then
     storage.open_gui_entity[player.index] = entity
-    if etype == "inserter" or etype == "pump" or mapping.generic then
-      local state = get_active_state(entity, etype, mapping, get_player_quality(player))
-      local cond = state.circuit_enabled and state.circuit_cond or nil
-      storage.open_cond_snapshots[player.index] = {
-        unit_number = entity.unit_number,
-        constant = (cond and cond.constant) or 0,
-      }
-    else
-      storage.open_cond_snapshots[player.index] = nil
-    end
+    update_open_cond_snapshot(player, entity, etype, mapping)
     M.render(player, entity)
   else
     storage.open_gui_entity[player.index] = nil
@@ -2026,7 +2970,7 @@ function M.on_gui_closed(event)
   if not player then
     return
   end
-  commit_dirty_textfield(player.index, false)
+  local committed, dirty_action = commit_dirty_textfield(player.index, false, event.tick)
   if storage.focused_textfield then
     storage.focused_textfield[player.index] = nil
   end
@@ -2036,23 +2980,27 @@ function M.on_gui_closed(event)
   end
   local entity = event.entity
   if entity and entity.valid then
-    if snap and snap.unit_number == entity.unit_number then
+    if not (committed and dirty_action == "cond_preset_input") and snap and snap.unit_number == entity.unit_number then
       local mapping, etype = get_gui_mapping(entity)
-      if mapping and (etype == "inserter" or etype == "pump" or mapping.generic) then
+      if mapping and supports_condition_ui(etype, mapping) then
         local state = get_active_state(entity, etype, mapping, get_player_quality(player))
-        local cond = state.circuit_enabled and state.circuit_cond or nil
+        local cond = state.is_connected and state.circuit_enabled and state.circuit_cond or nil
         if cond and cond.first_signal and cond.first_signal.name then
-          local new_const = cond.constant or 0
-          if new_const ~= snap.constant and new_const ~= 0 then
-            local sig_type = cond.first_signal.type or "item"
-            local sig_kind = (etype == "pump" or sig_type == "fluid") and "fluid" or "item"
-            local cur_buf = get_player_cond_constants(player.index)[sig_kind]
-            local cur_spec = cur_buf and cur_buf.current
-            local already_matches = cur_spec
-              and resolve_value_spec(cur_spec, sig_type, cond.first_signal.name) == new_const
-            if not already_matches then
-              record_cond_const(player.index, sig_kind, { value = new_const, stacks = false })
-            end
+          local cur_type = cond.first_signal.type or "item"
+          local cur_name = cond.first_signal.name
+          local cur_comp = canon_comparator(cond.comparator or ">")
+          local cur_const = cond.constant or 0
+          local changed = (snap.sig_name ~= nil and (cur_comp ~= snap.comparator or cur_const ~= snap.constant))
+            or (not snap.enabled and (cur_comp ~= ">" or cur_const ~= 0))
+            or (cur_type == "virtual" and (cur_name ~= snap.sig_name or cur_type ~= snap.sig_type or not snap.enabled))
+          if changed then
+            local save_sig = (cur_type == "virtual") and copy_signal_id(cond.first_signal) or nil
+            record_cond_preset(player.index, get_preset_bucket(etype), {
+              signal = save_sig,
+              comparator = cur_comp,
+              value = cur_const,
+              stacks = false,
+            })
           end
         end
       end
@@ -2063,6 +3011,7 @@ function M.on_gui_closed(event)
     storage.open_gui_entity[player.index] = nil
   end
   clear_open_station_combinator(player.index)
+  clear_open_cond_watch(player.index)
   destroy_panel(player)
 end
 
@@ -2094,9 +3043,9 @@ function M.on_gui_click(event)
   end
   local action = tags.action
 
-  if action == "comb_val_input" or action == "cond_const_input" then
+  if action == "comb_val_input" or action == "cond_preset_input" then
     local dirty = storage.dirty_textfields and storage.dirty_textfields[player.index]
-    if dirty and (dirty.action ~= action or dirty.kind ~= tags.kind) then
+    if dirty and (dirty.action ~= action or dirty.kind ~= tags.kind or dirty.bucket ~= tags.bucket) then
       commit_dirty_textfield(player.index, false)
     end
     storage.focused_textfield = storage.focused_textfield or {}
@@ -2104,7 +3053,39 @@ function M.on_gui_click(event)
       element = el,
       action = action,
       kind = tags.kind,
+      bucket = tags.bucket,
     }
+    return
+  end
+
+  if action == "cond_preset_apply" then
+    -- Discard half-typed preset draft rather than overwriting the clicked preset.
+    local dirty = storage.dirty_textfields and storage.dirty_textfields[player.index]
+    if dirty and dirty.action == "cond_preset_input" then
+      storage.dirty_textfields[player.index] = nil
+    else
+      commit_dirty_textfield(player.index, false)
+    end
+    if storage.focused_textfield then
+      storage.focused_textfield[player.index] = nil
+    end
+
+    local bucket = tags.bucket or get_preset_bucket(etype)
+    if event.control and event.button == defines.mouse_button_type.right then
+      remove_cond_preset(player.index, bucket, tags.index)
+    elseif event.shift and event.button == defines.mouse_button_type.left then
+      toggle_preset_pin(player.index, bucket, tags.index, "lmb")
+    elseif event.shift and event.button == defines.mouse_button_type.right then
+      toggle_preset_pin(player.index, bucket, tags.index, "rmb")
+    elseif event.button == defines.mouse_button_type.left then
+      local presets = get_player_cond_presets(player.index, bucket)
+      local preset = presets[tags.index]
+      if preset then
+        apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
+        record_cond_preset(player.index, bucket, preset)
+      end
+    end
+    M.render(player, entity)
     return
   end
 
@@ -2113,6 +3094,7 @@ function M.on_gui_click(event)
 
   if action == "pick" then
     handle_pick(player, entity, etype, mapping, tags, event)
+    update_open_cond_snapshot(player, entity, etype, mapping)
   elseif action == "set_quality" then
     storage.selected_quality = storage.selected_quality or {}
     storage.selected_quality[player.index] = tags.quality
@@ -2144,78 +3126,6 @@ function M.on_gui_click(event)
     end
   elseif action == "comb_val_preset" then
     record_comb_value(player.index, tags.kind, { value = tags.val, stacks = tags.stacks == true })
-  elseif action == "cond_const_save" then
-    local state = get_active_state(entity, etype, mapping, selected_q)
-    local cond = state.circuit_cond
-    local cur_spec = get_player_cond_constants(player.index)[tags.kind].current
-    local save_spec
-    if cond and cond.first_signal and cond.first_signal.name then
-      local cond_val = cond.constant or 0
-      local stype = cond.first_signal.type or "item"
-      if cur_spec and cur_spec.stacks and stype == "item"
-        and resolve_value_spec(cur_spec, stype, cond.first_signal.name) == cond_val
-      then
-        save_spec = cur_spec
-      else
-        save_spec = { value = cond_val, stacks = false }
-      end
-    else
-      save_spec = cur_spec or { value = 0, stacks = false }
-    end
-    record_cond_const(player.index, tags.kind, save_spec)
-  elseif action == "cond_const_preset" then
-    local state = get_active_state(entity, etype, mapping, selected_q)
-    local cond = state.circuit_cond
-    local spec = { value = tags.val, stacks = tags.stacks == true }
-    if cond and cond.first_signal and cond.first_signal.name then
-      local stype = cond.first_signal.type or "item"
-      local sname = cond.first_signal.name
-      local resolved = resolve_value_spec(spec, stype, sname)
-      set_entity_condition(
-        entity,
-        mapping,
-        state.cond_target,
-        stype,
-        sname,
-        cond.comparator or ">",
-        resolved,
-        cond.first_signal.quality or selected_q
-      )
-    end
-    record_cond_const(player.index, tags.kind, spec)
-  elseif action == "set_comp" then
-    local state = get_active_state(entity, etype, mapping, selected_q)
-    local cond = state.circuit_cond
-    if cond and cond.first_signal and cond.first_signal.name then
-      set_entity_condition(
-        entity,
-        mapping,
-        state.cond_target,
-        cond.first_signal.type or "item",
-        cond.first_signal.name,
-        tags.comp,
-        cond.constant or 0,
-        cond.first_signal.quality or selected_q
-      )
-    end
-  elseif action == "set_const" then
-    local state = get_active_state(entity, etype, mapping, selected_q)
-    local cond = state.circuit_cond
-    if cond and cond.first_signal and cond.first_signal.name then
-      set_entity_condition(
-        entity,
-        mapping,
-        state.cond_target,
-        cond.first_signal.type or "item",
-        cond.first_signal.name,
-        cond.comparator or ">",
-        tags.val,
-        cond.first_signal.quality or selected_q
-      )
-    end
-  elseif action == "clear_circuit" then
-    local on_off = read_on_off_state(entity, mapping)
-    clear_entity_condition(entity, mapping, on_off.cond_target)
   end
 
   M.render(player, entity)
@@ -2230,7 +3140,7 @@ function M.on_gui_text_changed(event)
   if not (tags and tags.mod == "fewer-clicks") then
     return
   end
-  if tags.action ~= "comb_val_input" and tags.action ~= "cond_const_input" then
+  if tags.action ~= "comb_val_input" and tags.action ~= "cond_preset_input" then
     return
   end
 
@@ -2239,7 +3149,23 @@ function M.on_gui_text_changed(event)
     element = el,
     action = tags.action,
     kind = tags.kind,
+    bucket = tags.bucket,
   }
+
+  if tags.action == "cond_preset_input" then
+    local trimmed = el.text and el.text:match("^%s*(.-)%s*$") or ""
+    storage.dirty_textfields = storage.dirty_textfields or {}
+    if trimmed == "" then
+      storage.dirty_textfields[event.player_index] = nil
+    else
+      storage.dirty_textfields[event.player_index] = {
+        action = "cond_preset_input",
+        bucket = tags.bucket,
+        text = el.text,
+      }
+    end
+    return
+  end
 
   local spec = parse_value_spec(el.text, tags.kind == "item")
   if not spec then
@@ -2256,19 +3182,10 @@ function M.on_gui_text_changed(event)
     value = spec,
   }
 
-  if tags.action == "comb_val_input" then
-    local vals = get_player_comb_values(event.player_index)
-    local entry = vals[tags.kind]
-    if entry then
-      entry.current = spec
-    end
-  elseif tags.action == "cond_const_input" then
-    local vals = get_player_cond_constants(event.player_index)
-    local entry = vals[tags.kind]
-    if entry then
-      entry.current = spec
-    end
-    apply_cond_const_to_open_entity(event.player_index, spec)
+  local vals = get_player_comb_values(event.player_index)
+  local entry = vals[tags.kind]
+  if entry then
+    entry.current = spec
   end
 end
 
@@ -2281,7 +3198,7 @@ function M.on_gui_confirmed(event)
   if not (tags and tags.mod == "fewer-clicks") then
     return
   end
-  if tags.action ~= "comb_val_input" and tags.action ~= "cond_const_input" then
+  if tags.action ~= "comb_val_input" and tags.action ~= "cond_preset_input" then
     return
   end
 
@@ -2292,9 +3209,13 @@ function M.on_gui_confirmed(event)
     storage.focused_textfield[event.player_index] = nil
   end
 
-  local spec = parse_value_spec(el.text, tags.kind == "item")
-  if spec then
-    commit_textfield_value(event.player_index, tags.action, tags.kind, spec)
+  if tags.action == "cond_preset_input" then
+    commit_cond_preset_text(event.player_index, tags.bucket, el.text, nil)
+  else
+    local spec = parse_value_spec(el.text, tags.kind == "item")
+    if spec then
+      record_comb_value(event.player_index, tags.kind, spec)
+    end
   end
 
   local player = game.get_player(event.player_index)
@@ -2306,22 +3227,65 @@ end
 
 function M.on_confirm_gui(event)
   local idx = event.player_index
+  local dirty = storage.dirty_textfields and storage.dirty_textfields[idx]
+  local focused = storage.focused_textfield and storage.focused_textfield[idx]
+  -- Do not intercept E / confirm-gui as confirm for the condition preset input.
+  if (dirty and dirty.action == "cond_preset_input") or (focused and focused.action == "cond_preset_input") then
+    return
+  end
+
   if commit_dirty_textfield(idx, true) then
     return
   end
-  local focused = storage.focused_textfield and storage.focused_textfield[idx]
   if not (focused and focused.element and focused.element.valid) then
     return
   end
   storage.focused_textfield[idx] = nil
   local spec = parse_value_spec(focused.element.text, focused.kind == "item")
   if spec then
-    commit_textfield_value(idx, focused.action, focused.kind, spec)
+    record_comb_value(idx, focused.kind, spec)
   end
   local player = game.get_player(idx)
   local entity = storage.open_gui_entity and storage.open_gui_entity[idx]
   if player and player.valid and entity and entity.valid then
     M.render(player, entity)
+  end
+end
+
+function M.on_cancel_gui(event)
+  local idx = event.player_index
+  local dirty = storage.dirty_textfields and storage.dirty_textfields[idx]
+  local had_preset_draft = dirty and dirty.action == "cond_preset_input"
+  if dirty then
+    storage.dirty_textfields[idx] = nil
+  end
+  local focused = storage.focused_textfield and storage.focused_textfield[idx]
+  if focused and focused.action == "cond_preset_input" then
+    had_preset_draft = true
+  end
+  if storage.focused_textfield then
+    storage.focused_textfield[idx] = nil
+  end
+
+  local rollback = storage.last_close_commit and storage.last_close_commit[idx]
+  if storage.last_close_commit then
+    storage.last_close_commit[idx] = nil
+  end
+  if rollback and rollback.tick == event.tick then
+    restore_raw_condition_state(rollback)
+    if storage.condition_presets and rollback.bucket and rollback.prev_presets then
+      storage.condition_presets[idx] = storage.condition_presets[idx] or {}
+      storage.condition_presets[idx][rollback.bucket] = rollback.prev_presets
+    end
+    return
+  end
+
+  if had_preset_draft then
+    local player = game.get_player(idx)
+    local entity = storage.open_gui_entity and storage.open_gui_entity[idx]
+    if player and player.valid and entity and entity.valid then
+      M.render(player, entity)
+    end
   end
 end
 
@@ -2416,5 +3380,11 @@ function M.on_pipette(event)
 
   context_search.record_recent(storage, player.index, hovered.type, hovered.name)
 end
+
+M.parse_condition_preset = parse_condition_preset
+M.record_cond_preset = record_cond_preset
+M.toggle_preset_pin = toggle_preset_pin
+M.get_player_cond_presets = get_player_cond_presets
+M.get_pinned_preset = get_pinned_preset
 
 return M

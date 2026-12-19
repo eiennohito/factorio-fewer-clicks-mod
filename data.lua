@@ -13,4 +13,11 @@ data:extend({
     linked_game_control = "confirm-gui",
     consuming = "none",
   },
+  {
+    type = "custom-input",
+    name = "fewer-clicks-cancel-gui",
+    key_sequence = "",
+    linked_game_control = "toggle-menu",
+    consuming = "none",
+  },
 })
