@@ -7,6 +7,8 @@ local context_search = require("scripts.search.context_search")
 local reservoir_check = require("scripts.station.reservoir_check")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
+local request_expr = require("scripts.gui.request_expr")
+local request_presets = require("scripts.gui.request_presets")
 local controller = require("scripts.gui.controller")
 
 local function collect_elements(root, out)
@@ -190,15 +192,19 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
       end
     end
 
-    -- Exercise block ingredients and value preset buttons if present.
+    -- Exercise request preset chip clicks (activate, pin A, pin B, lock/unlock).
+    for _, c in ipairs(chip_combos) do
+      local chip = find_first_action_el(player, "req_preset_select")
+      if chip then
+        controller.on_gui_click(make_click_event(player.index, chip, c[1], c[2], c[3]))
+        stats.clicks = stats.clicks + 1
+      end
+    end
+
+    -- Exercise block ingredients button if present.
     local block_btn = find_first_action_el(player, "add_block_ingredients")
     if block_btn then
       controller.on_gui_click(make_click_event(player.index, block_btn, defines.mouse_button_type.left, false, false))
-      stats.clicks = stats.clicks + 1
-    end
-    local val_btn = find_first_action_el(player, "comb_val_preset")
-    if val_btn then
-      controller.on_gui_click(make_click_event(player.index, val_btn, defines.mouse_button_type.left, false, false))
       stats.clicks = stats.clicks + 1
     end
 
@@ -230,9 +236,12 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
       stats.text_commits = stats.text_commits + 1
     end
 
-    -- Exercise combinator value input field.
-    for _, txt in ipairs({ "-50k", "-10x" }) do
-      local inp = find_first_action_el(player, "comb_val_input")
+    -- Exercise request/combinator preset input field with sample expression forms.
+    local req_inputs = (entity.type == "constant-combinator")
+      and { "-10s", "-50k", "max(-i, -2r, -10)" }
+      or { "min(2r + 1, s/2 + 1)", "max(i, 2r, s/4, 10)" }
+    for _, txt in ipairs(req_inputs) do
+      local inp = find_first_action_el(player, "req_preset_input")
       if not inp then
         break
       end
@@ -245,14 +254,14 @@ local function exercise_entity_gui(player, entity, stats, full_clicks)
         element = inp,
         text = txt,
       })
-      controller.on_confirm_gui({
-        name = 0 --[[@as defines.events]],
-        input_name = "fewer-clicks-confirm-gui",
+      controller.on_gui_confirmed({
+        name = defines.events.on_gui_confirmed,
         tick = game.tick,
         player_index = player.index,
-        cursor_position = { 0, 0 },
-        cursor_display_location = { 0, 0 },
-        in_gui = true,
+        element = inp,
+        alt = false,
+        control = false,
+        shift = false,
       })
       stats.text_commits = stats.text_commits + 1
     end
@@ -368,8 +377,58 @@ local function run_synthetic_suite(stats)
   wire_red(comb, ins_filtered)
 
   -- Logistic containers across all chest modes.
+  local roboport = add({ name = "roboport", position = { -6, -2 } })
+  if roboport and roboport.valid and prototypes.item["logistic-robot"] then
+    local rinv = roboport.get_inventory(defines.inventory.roboport_robot)
+    if rinv and rinv.valid then
+      pcall(function() rinv.insert({ name = "logistic-robot", count = 5 }) end)
+    end
+  end
   local req_chest = add({ name = "requester-chest", position = { -4, 0 } })
   local buf_chest = add({ name = "buffer-chest", position = { -6, 0 } })
+  if req_chest and req_chest.valid then
+    local r_cap = request_presets.get_robot_stack_size(req_chest, "player")
+    assert(type(r_cap) == "number" and r_cap >= 1, "get_robot_stack_size returned invalid value")
+    if prototypes.item["iron-gear-wheel"] and prototypes.recipe["iron-gear-wheel"] then
+      local gear_rec = prototypes.recipe["iron-gear-wheel"]
+      -- Single items always use c=1 and i=1.
+      local q_item_c = request_presets.eval_for_item({ expr = "20/c" }, req_chest, "player", "iron-gear-wheel", r_cap)
+      assert(q_item_c == 20, "eval_for_item 20/c expected c=1 -> 20, got " .. tostring(q_item_c))
+      local q_item_i = request_presets.eval_for_item({ expr = "5i" }, req_chest, "player", "iron-gear-wheel", r_cap)
+      assert(q_item_i == 5, "eval_for_item 5i expected i=1 -> 5, got " .. tostring(q_item_i))
+      local q_comb_c = request_presets.eval_for_combinator_signal({ expr = "-20/c" }, req_chest, "player", "item", "iron-gear-wheel", r_cap)
+      assert(q_comb_c == -20, "eval_for_combinator_signal -20/c expected c=1 -> -20, got " .. tostring(q_comb_c))
+      local q_comb_i = request_presets.eval_for_combinator_signal({ expr = "-5i" }, req_chest, "player", "item", "iron-gear-wheel", r_cap)
+      assert(q_comb_i == -5, "eval_for_combinator_signal -5i expected i=1 -> -5, got " .. tostring(q_comb_i))
+      local plate_ing = nil
+      for _, ing in ipairs(gear_rec.ingredients) do
+        if ing.type == "item" and ing.name == "iron-plate" then
+          plate_ing = ing
+          break
+        end
+      end
+      if plate_ing then
+        local q_ing_c = request_presets.eval_for_ingredient({ expr = "20/c" }, plate_ing, gear_rec, r_cap)
+        assert(q_ing_c == 40, "eval_for_ingredient 20/c on iron-gear-wheel expected 40, got " .. tostring(q_ing_c))
+        local q_ing = request_presets.eval_for_ingredient({ expr = "i * (10 / c)" }, plate_ing, gear_rec, r_cap)
+        assert(q_ing == 40, "eval_for_ingredient i*(10/c) on iron-plate expected 40, got " .. tostring(q_ing))
+        local q_min = request_presets.eval_for_ingredient({ expr = "min(2r + 1, s/2 + 1)" }, plate_ing, gear_rec, 2)
+        assert(q_min == 5, "eval_for_ingredient min(2r+1, s/2+1) expected 5, got " .. tostring(q_min))
+        local q_comb_ing = request_presets.eval_for_combinator_ingredient({ expr = "-i * (10 / c)" }, plate_ing, gear_rec, r_cap)
+        assert(q_comb_ing == -40, "eval_for_combinator_ingredient -i*(10/c) expected -40, got " .. tostring(q_comb_ing))
+        local first_ing = request_presets.find_first_item_ingredient(gear_rec)
+        assert(first_ing and first_ing.name == "iron-plate", "find_first_item_ingredient failed for iron-gear-wheel")
+        local ing_tip = request_presets.format_ingredient_action_text({ expr = "10i/c" }, first_ing, gear_rec, r_cap, "normal")
+        assert(ing_tip:find("[item=iron-plate]", 1, true) and ing_tip:find("40", 1, true) and ing_tip:find("<- 10 * 2 / 0.5", 1, true),
+          "format_ingredient_action_text mismatch: " .. tostring(ing_tip))
+        local comb_ing_tip = request_presets.format_combinator_ingredient_action_text({ expr = "-10i/c" }, first_ing, gear_rec, r_cap, "normal")
+        assert(comb_ing_tip:find("[item=iron-plate]", 1, true) and comb_ing_tip:find("-40", 1, true) and comb_ing_tip:find("<- -10 * 2 / 0.5", 1, true),
+          "format_combinator_ingredient_action_text mismatch: " .. tostring(comb_ing_tip))
+        local fallback_tip = request_presets.format_ingredient_action_text({ expr = "min(i, s)" }, nil, nil, r_cap, "normal")
+        assert(fallback_tip == "[color=#ffe6c0]min(i, s)[/color]", "format_ingredient_action_text fallback mismatch: " .. tostring(fallback_tip))
+      end
+    end
+  end
   local sto_chest = add({ name = "storage-chest", position = { -6, 2 } })
   if sto_chest and prototypes.item["iron-plate"] then
     pcall(function() sto_chest.set_filter(1, "iron-plate") end)
@@ -611,6 +670,219 @@ local function run_unit_checks()
   storage.condition_presets[test_pidx] = prev_player_presets
   if not ok_p then
     error(err_p)
+  end
+
+  -- gui.request_expr: lexer, parser, implicit multiplication, SI units, min/max, eval, errors
+  local ctx = { s = 100, r = 4, c = 0.5, i = 3 }
+  local function assert_expr(expr_str, expected)
+    local p = request_expr.parse(expr_str)
+    assert(p ~= nil, "request_expr.parse failed for: " .. expr_str)
+    local val = request_expr.eval(p, ctx)
+    assert(val ~= nil and math.abs(val - expected) < 1e-6,
+      string.format("request_expr.eval(%q) expected %s, got %s", expr_str, tostring(expected), tostring(val)))
+  end
+
+  assert_expr("42", 42)
+  assert_expr("1.5k", 1500)
+  assert_expr("2.5K", 2500)
+  assert_expr("2m", 2000000)
+  assert_expr("1M", 1000000)
+  assert_expr("1g", 1000000000)
+  assert_expr("0.5G", 500000000)
+  assert_expr("s", 100)
+  assert_expr("S", 100)
+  assert_expr("r", 4)
+  assert_expr("R", 4)
+  assert_expr("c", 0.5)
+  assert_expr("i", 3)
+  assert_expr("-5 + 10", 5)
+  assert_expr("+(2 * 3)", 6)
+  assert_expr("2 + 3 * 4", 14)
+  assert_expr("(2 + 3) * 4", 20)
+  assert_expr("2r", 8)
+  assert_expr("0.5s", 50)
+  assert_expr("30i/c", 180)
+  assert_expr("2(r + 1)", 10)
+  assert_expr("2min(r, s)", 8)
+  assert_expr("2max(r, s)", 200)
+  assert_expr("min(2m, s)", 100)
+  assert_expr("s/2r", 12.5)
+  assert_expr("min(5)", 5)
+  assert_expr("max(1, 2, 3, 4)", 4)
+  assert_expr("min(2r + 1, s/2 + 1)", 9)
+  assert_expr("max(i, 2r, s/4, 10)", 25)
+
+  assert(request_expr.eval_count(request_expr.parse("2.1"), ctx) == 3, "eval_count ceil failed")
+  assert(request_expr.eval_count(request_expr.parse("0"), ctx) == 1, "eval_count min clamp failed")
+  assert(request_expr.eval_count(request_expr.parse("-50"), ctx) == 1, "eval_count negative clamp failed")
+  assert(request_expr.eval_count(request_expr.parse("10g"), ctx) == value_spec.INT32_MAX, "eval_count INT32_MAX clamp failed")
+  assert(request_expr.eval(request_expr.parse("10 / 0"), ctx) == nil, "division by zero must return nil")
+
+  assert(request_expr.eval_signed_int(request_expr.parse("-40"), ctx) == -40, "eval_signed_int -40 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-50k"), ctx) == -50000, "eval_signed_int -50k failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("0"), ctx) == 0, "eval_signed_int 0 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-0.5s"), ctx) == -50, "eval_signed_int -0.5s failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-10g"), ctx) == value_spec.INT32_MIN, "eval_signed_int INT32_MIN clamp failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("10 / 0"), ctx) == nil, "eval_signed_int div0 must return nil")
+
+  local bad_exprs = { "", "   ", "abc", "min()", "min(1, )", "1 2", "(1+2", "1.2.3", "2x", "min", "max 1" }
+  for _, bad in ipairs(bad_exprs) do
+    assert(request_expr.parse(bad) == nil, "expected parse failure for: " .. bad)
+  end
+  assert(request_expr.normalize_key("Min( 2R + 1 , S/2 + 1 )") == request_expr.normalize_key("min(2r+1,s/2+1)"),
+    "canonical expression key mismatch")
+
+  -- request_expr.format_substituted
+  local sub_ctx = { s = 50, r = 6, c = 1, i = 1 }
+  local function assert_sub(expr_str, expected)
+    local p = request_expr.parse(expr_str)
+    local got = request_expr.format_substituted(p, sub_ctx)
+    assert(got == expected, string.format("format_substituted(%q) expected %q, got %s", expr_str, expected, tostring(got)))
+  end
+  assert_sub("min(2r + 1, s/2 + 1)", "min(2 * 6 + 1, 50 / 2 + 1)")
+  assert_sub("2(r + 1)", "2 * (6 + 1)")
+  assert_sub("s / 2r", "50 / (2 * 6)")
+  assert_sub("10 - (r + 1)", "10 - (6 + 1)")
+  assert_sub("-10s", "-10 * 50")
+  assert_sub("-(s + 1)", "-(50 + 1)")
+  assert_sub("1.5k + 2r", "1.5k + 2 * 6")
+
+  -- request_presets.format_item_action_text & format_combinator_action_text
+  if prototypes.item["iron-plate"] then
+    local plate_stack = prototypes.item["iron-plate"].stack_size or 50
+    local expected_rhs = string.format("min(2 * 6 + 1, %d / 2 + 1)", plate_stack)
+    local txt = request_presets.format_item_action_text({ expr = "min(2r + 1, s/2 + 1)" }, nil, "player", "iron-plate", 6)
+    assert(txt:find("13", 1, true) and txt:find("<- " .. expected_rhs, 1, true),
+      "format_item_action_text expected 13 <- " .. expected_rhs .. ", got: " .. tostring(txt))
+    local lit = request_presets.format_item_action_text({ expr = "40" }, nil, "player", "iron-plate", 6)
+    assert(lit:find("40", 1, true) and not lit:find("<-", 1, true),
+      "format_item_action_text literal should omit '<-', got: " .. tostring(lit))
+    local comb_lit = request_presets.format_combinator_action_text({ expr = "-40" }, nil, "player", "item", "iron-plate", 6, false)
+    assert(comb_lit:find("-40", 1, true) and not comb_lit:find("<-", 1, true),
+      "format_combinator_action_text literal should omit '<-', got: " .. tostring(comb_lit))
+    local comb_compact = request_presets.format_combinator_action_text({ expr = "-2r" }, nil, "player", "item", "iron-plate", 6, true)
+    assert(comb_compact == "-12",
+      "format_combinator_action_text compact expected '-12', got: " .. tostring(comb_compact))
+  end
+
+  -- gui.request_presets: seeding, recording, dedup, active/pin/lock invariants, removal, LRU
+  local test_req_pidx = 65534
+  storage.request_presets = storage.request_presets or {}
+  local prev_req_presets = storage.request_presets[test_req_pidx]
+  storage.request_presets[test_req_pidx] = nil
+
+  local ok_r, err_r = pcall(function()
+    local seeded = request_presets.get_player_presets(test_req_pidx)
+    assert(#seeded == 3 and seeded[1].active and seeded[1].pin_a and seeded[2].pin_b, "request_presets seeded invariants failed")
+
+    local rec = request_presets.record_preset(test_req_pidx, "2r + 10", true)
+    assert(rec ~= nil, "request_presets record_preset failed")
+    local list = request_presets.get_player_presets(test_req_pidx)
+    assert(list[1].expr == "2r + 10" and list[1].active == true, "record_preset did not prepend and activate")
+
+    -- Duplicate with whitespace/case should dedupe cleanly.
+    request_presets.record_preset(test_req_pidx, "  2R+10 ", true)
+    list = request_presets.get_player_presets(test_req_pidx)
+    assert(#list == 4, "duplicate expression was not deduped")
+
+    -- Lock index 1 and verify removal refusal.
+    request_presets.toggle_preset_lock(test_req_pidx, 1)
+    list = request_presets.get_player_presets(test_req_pidx)
+    assert(list[1].locked == true and request_presets.remove_preset(test_req_pidx, 1) == false, "locked request preset must not be removable")
+
+    -- Pinned presets must not be removable.
+    for i, item in ipairs(list) do
+      if item.pin_a or item.pin_b then
+        assert(request_presets.remove_preset(test_req_pidx, i) == false, "pinned request preset must not be removable")
+      end
+    end
+
+    -- Trigger LRU eviction and confirm active/pin_a/pin_b/locked survive.
+    for v = 10, 20 do
+      request_presets.record_preset(test_req_pidx, tostring(v), false)
+    end
+    local after = request_presets.get_player_presets(test_req_pidx)
+    assert(#after == value_spec.DEFAULT_MAX_PRESETS, "request_presets LRU eviction failed")
+    local has_locked, has_active, has_a, has_b = false, false, false, false
+    for _, item in ipairs(after) do
+      if item.key == "2r+10" and item.locked then has_locked = true end
+      if item.active then has_active = true end
+      if item.pin_a then has_a = true end
+      if item.pin_b then has_b = true end
+    end
+    assert(has_locked and has_active and has_a and has_b, "request_presets LRU dropped protected preset")
+
+    -- Unlock active unpinned preset and remove it -> active should reassign cleanly.
+    local lock_idx = nil
+    for i, item in ipairs(after) do
+      if item.key == "2r+10" then
+        lock_idx = i
+        break
+      end
+    end
+    assert(lock_idx ~= nil, "locked request preset missing")
+    request_presets.toggle_preset_lock(test_req_pidx, lock_idx)
+    assert(request_presets.remove_preset(test_req_pidx, lock_idx) == true, "unlocked unpinned active preset should be removable")
+    after = request_presets.get_player_presets(test_req_pidx)
+    assert(request_presets.get_active_preset(test_req_pidx) ~= nil, "active preset not reassigned after removal")
+
+    -- Bind slot A and select active.
+    request_presets.bind_preset_slot(test_req_pidx, 1, "a")
+    request_presets.bind_preset_slot(test_req_pidx, 2, "b")
+    request_presets.select_active_preset(test_req_pidx, 1)
+    after = request_presets.get_player_presets(test_req_pidx)
+    assert(request_presets.get_bound_preset(test_req_pidx, "a").key == after[1].key, "request_presets bind A failed")
+    assert(request_presets.get_bound_preset(test_req_pidx, "b").key == after[2].key, "request_presets bind B failed")
+    assert(request_presets.get_active_preset(test_req_pidx).key == after[1].key, "request_presets select_active failed")
+
+    -- Combinator buckets: defaults and fluid restriction on s/r.
+    local c_item = request_presets.get_player_presets(test_req_pidx, request_presets.BUCKET_COMBINATOR_ITEM)
+    assert(#c_item == 2 and c_item[1].expr == "0" and c_item[1].active and c_item[2].expr == "-40" and c_item[2].pin_a and c_item[2].pin_b,
+      "combinator:item seeded invariants failed")
+    local c_fluid = request_presets.get_player_presets(test_req_pidx, request_presets.BUCKET_COMBINATOR_FLUID)
+    assert(#c_fluid == 2 and c_fluid[1].expr == "0" and c_fluid[1].active and c_fluid[2].expr == "-50k" and c_fluid[2].pin_a and c_fluid[2].pin_b,
+      "combinator:fluid seeded invariants failed")
+    assert(request_presets.record_preset(test_req_pidx, "-10s", true, request_presets.BUCKET_COMBINATOR_FLUID) == nil,
+      "combinator:fluid must reject variable s")
+    assert(request_presets.record_preset(test_req_pidx, "-2r", true, request_presets.BUCKET_COMBINATOR_FLUID) == nil,
+      "combinator:fluid must reject variable r")
+    assert(request_presets.record_preset(test_req_pidx, "-10s", true, request_presets.BUCKET_COMBINATOR_ITEM) ~= nil,
+      "combinator:item must accept variable s")
+
+    -- Legacy array migration & legacy combinator_values migration.
+    local mig_pidx = 65533
+    local prev_mig_req = storage.request_presets[mig_pidx]
+    storage.combinator_values = storage.combinator_values or {}
+    local prev_mig_cv = storage.combinator_values[mig_pidx]
+    local ok_m, err_m = pcall(function()
+      storage.request_presets[mig_pidx] = {
+        { expr = "3s", pin_a = true, pin_b = true, active = true, locked = false },
+      }
+      local migrated_chest = request_presets.get_player_presets(mig_pidx, request_presets.DEFAULT_BUCKET)
+      assert(#migrated_chest == 1 and migrated_chest[1].expr == "3s", "legacy flat array migration failed")
+
+      storage.combinator_values[mig_pidx] = {
+        item = { current = { value = -10, stacks = true }, history = { { value = -10, stacks = true }, { value = -200, stacks = false } } },
+        fluid = { current = { value = -25000, stacks = false }, history = { { value = -25000, stacks = false } } },
+      }
+      local mig_ci = request_presets.get_player_presets(mig_pidx, request_presets.BUCKET_COMBINATOR_ITEM)
+      assert(mig_ci[1].expr == "0" and mig_ci[1].active and mig_ci[2].expr == "-10s" and mig_ci[2].pin_a and mig_ci[2].pin_b and mig_ci[3].expr == "-200",
+        "legacy combinator_values.item migration failed")
+      local mig_cf = request_presets.get_player_presets(mig_pidx, request_presets.BUCKET_COMBINATOR_FLUID)
+      assert(mig_cf[1].expr == "0" and mig_cf[1].active and mig_cf[2].expr == "-25k" and mig_cf[2].pin_a and mig_cf[2].pin_b,
+        "legacy combinator_values.fluid migration failed")
+      assert(storage.combinator_values[mig_pidx] == nil, "legacy combinator_values entry should be cleared after migration")
+    end)
+    storage.request_presets[mig_pidx] = prev_mig_req
+    storage.combinator_values[mig_pidx] = prev_mig_cv
+    if not ok_m then
+      error(err_m)
+    end
+  end)
+
+  storage.request_presets[test_req_pidx] = prev_req_presets
+  if not ok_r then
+    error(err_r)
   end
 
   -- common.entity_util: join_lines_chunked (0, 1, 7, 15 lines)

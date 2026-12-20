@@ -2,11 +2,11 @@
 
 local entity_util = require("scripts.common.entity_util")
 local section_util = require("scripts.common.section_util")
-local value_spec = require("scripts.common.value_spec")
 local context_search = require("scripts.search.context_search")
 local entity_config = require("scripts.gui.entity_config")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
+local request_presets = require("scripts.gui.request_presets")
 
 local M = {}
 
@@ -337,57 +337,63 @@ local function pick_splitter(entity, sig_name, selected_q, is_left)
   end
 end
 
+local function set_chest_slot(sec, sig_name, qty, selected_q)
+  local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, "item", sig_name, selected_q)
+  local existing_max = match_flt and match_flt.max or nil
+  if existing_max ~= nil and existing_max < qty then
+    existing_max = nil
+  end
+  section_util.set_signal_slot(sec, match_idx or next_empty, "item", sig_name, qty, existing_max, selected_q)
+end
+
 local function pick_logistic_container(player, entity, sig_name, selected_q, is_left, is_right, event)
   local sec = section_util.get_or_create_manual_section(entity)
   if not sec then
     return
   end
-  if is_left then
-    local stack = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-    local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, "item", sig_name, selected_q)
-    if event.shift then
-      local cur_min = (match_flt and match_flt.min) or 0
-      section_util.set_signal_slot(sec, match_idx or next_empty, "item", sig_name, cur_min + stack, match_flt and match_flt.max or nil, selected_q)
-    else
-      if match_idx then
-        pcall(function() sec.clear_slot(match_idx) end)
+  if event.control and is_right then
+    local match_idx = section_util.find_signal_slot(sec, "item", sig_name, selected_q)
+    if match_idx then
+      pcall(function() sec.clear_slot(match_idx) end)
+    end
+  elseif is_left then
+    local robot_stack = request_presets.get_robot_stack_size(entity, player.force)
+    local preset = event.shift
+      and request_presets.get_bound_preset(player.index, "a", request_presets.DEFAULT_BUCKET)
+      or request_presets.get_active_preset(player.index, request_presets.DEFAULT_BUCKET)
+    local qty = request_presets.eval_for_item(preset, entity, player.force, sig_name, robot_stack)
+    if qty then
+      if not event.shift then
+        local match_idx, match_flt = section_util.find_signal_slot(sec, "item", sig_name, selected_q)
+        if match_idx and match_flt and match_flt.min == qty then
+          pcall(function() sec.clear_slot(match_idx) end)
+        else
+          set_chest_slot(sec, sig_name, qty, selected_q)
+        end
       else
-        section_util.set_signal_slot(sec, next_empty, "item", sig_name, stack, nil, selected_q)
+        set_chest_slot(sec, sig_name, qty, selected_q)
       end
     end
   elseif is_right then
-    if event.shift then
-      local match_idx = section_util.find_signal_slot(sec, "item", sig_name, selected_q)
-      if match_idx then
-        pcall(function() sec.clear_slot(match_idx) end)
-      end
+    local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
+    local recipe = context_search.find_recipe_for_item(entity, player.force, sig_name, radius)
+    if not recipe then
+      local proto = prototypes.item[sig_name]
+      local label = proto and proto.localised_name or sig_name
+      player.create_local_flying_text({
+        text = { "fewer-clicks.no-recipe-found", label },
+        create_at_cursor = true,
+      })
     else
-      local radius = player.mod_settings["fewer-clicks-search-radius"].value
-      local recipe = context_search.find_recipe_for_item(entity, player.force, sig_name, radius)
-      if not recipe then
-        local proto = prototypes.item[sig_name]
-        local label = proto and proto.localised_name or sig_name
-        player.create_local_flying_text({
-          text = { "fewer-clicks.no-recipe-found", label },
-          create_at_cursor = true,
-        })
-      else
-        for _, ing in ipairs(recipe.ingredients) do
-          if ing.type == "item" and prototypes.item[ing.name] then
-            local ing_stack = prototypes.item[ing.name].stack_size or 50
-            local need = math.max(1, math.ceil(ing.amount or 1))
-            local add_qty = math.min(need, ing_stack)
-            local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, "item", ing.name, selected_q)
-            local cur_min = (match_flt and match_flt.min) or 0
-            section_util.set_signal_slot(
-              sec,
-              match_idx or next_empty,
-              "item",
-              ing.name,
-              cur_min + add_qty,
-              match_flt and match_flt.max or nil,
-              selected_q
-            )
+      local robot_stack = request_presets.get_robot_stack_size(entity, player.force)
+      local preset = event.shift
+        and request_presets.get_bound_preset(player.index, "b", request_presets.DEFAULT_BUCKET)
+        or request_presets.get_active_preset(player.index, request_presets.DEFAULT_BUCKET)
+      for _, ing in ipairs(recipe.ingredients) do
+        if ing.type == "item" and prototypes.item[ing.name] then
+          local qty = request_presets.eval_for_ingredient(preset, ing, recipe, robot_stack)
+          if qty then
+            set_chest_slot(sec, ing.name, qty, selected_q)
             context_search.record_recent(storage, player.index, "item", ing.name)
           end
         end
@@ -401,19 +407,24 @@ local function pick_constant_combinator(player, entity, sig_type, sig_name, sele
   if not sec then
     return
   end
-  local vals = value_spec.get_player_comb_values(player.index)
-  if is_left then
-    local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, sig_type, sig_name, selected_q)
-    if event.shift then
-      local cfg_spec = (vals[sig_type] and vals[sig_type].current) or { value = 0, stacks = false }
-      local cfg_val = value_spec.resolve_value_spec(cfg_spec, sig_type, sig_name)
-      value_spec.record_comb_value(player.index, sig_type, cfg_spec)
-      section_util.set_signal_slot(sec, match_idx or next_empty, sig_type, sig_name, cfg_val, nil, selected_q)
-    else
-      if match_idx and match_flt and (match_flt.min or 0) == 0 then
+  if event.control and is_right then
+    local match_idx = section_util.find_signal_slot(sec, sig_type, sig_name, selected_q)
+    if match_idx then
+      pcall(function() sec.clear_slot(match_idx) end)
+    end
+  elseif is_left then
+    local bucket = request_presets.combinator_bucket_for_sig(sig_type)
+    local robot_stack = (sig_type == "item") and request_presets.get_robot_stack_size(entity, player.force) or 1
+    local preset = event.shift
+      and request_presets.get_bound_preset(player.index, "a", bucket)
+      or request_presets.get_active_preset(player.index, bucket)
+    local val = request_presets.eval_for_combinator_signal(preset, entity, player.force, sig_type, sig_name, robot_stack)
+    if val ~= nil then
+      local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, sig_type, sig_name, selected_q)
+      if not event.shift and match_idx and match_flt and (match_flt.min or 0) == val then
         pcall(function() sec.clear_slot(match_idx) end)
-      elseif not match_idx then
-        section_util.set_signal_slot(sec, next_empty, sig_type, sig_name, 0, nil, selected_q)
+      else
+        section_util.set_signal_slot(sec, match_idx or next_empty, sig_type, sig_name, val, nil, selected_q)
       end
     end
   elseif is_right then
@@ -427,24 +438,17 @@ local function pick_constant_combinator(player, entity, sig_type, sig_name, sele
         create_at_cursor = true,
       })
     else
-      local recorded_kinds = {}
+      local robot_stack = request_presets.get_robot_stack_size(entity, player.force)
       for _, ing in ipairs(recipe.ingredients) do
         if (ing.type == "item" or ing.type == "fluid") and prototypes[ing.type] and prototypes[ing.type][ing.name] then
-          local midx, mflt, nempty = section_util.find_signal_slot(sec, ing.type, ing.name, selected_q)
-          if event.shift then
-            local ing_spec = (vals[ing.type] and vals[ing.type].current) or { value = 0, stacks = false }
-            local ing_val = value_spec.resolve_value_spec(ing_spec, ing.type, ing.name)
-            if not recorded_kinds[ing.type] then
-              recorded_kinds[ing.type] = true
-              value_spec.record_comb_value(player.index, ing.type, ing_spec)
-            end
-            if not midx or (mflt and (mflt.min or 0) == 0) then
-              section_util.set_signal_slot(sec, midx or nempty, ing.type, ing.name, ing_val, nil, selected_q)
-            end
-          else
-            if not midx then
-              section_util.set_signal_slot(sec, nempty, ing.type, ing.name, 0, nil, selected_q)
-            end
+          local bucket = request_presets.combinator_bucket_for_sig(ing.type)
+          local preset = event.shift
+            and request_presets.get_bound_preset(player.index, "b", bucket)
+            or request_presets.get_active_preset(player.index, bucket)
+          local val = request_presets.eval_for_combinator_ingredient(preset, ing, recipe, robot_stack)
+          if val ~= nil then
+            local midx, _, nempty = section_util.find_signal_slot(sec, ing.type, ing.name, selected_q)
+            section_util.set_signal_slot(sec, midx or nempty, ing.type, ing.name, val, nil, selected_q)
           end
           context_search.record_recent(storage, player.index, ing.type, ing.name)
         end
@@ -565,31 +569,33 @@ end
 ---@param player LuaPlayer
 ---@param entity LuaEntity
 ---@param include_intermediates boolean
----@param use_configured boolean
-function M.add_block_ingredients(player, entity, include_intermediates, use_configured)
+---@param preset_mode "active"|"a"|"b"
+function M.add_block_ingredients(player, entity, include_intermediates, preset_mode)
   local selected_q = entity_util.get_player_quality(player)
   local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
   local net_ing, all_ing = context_search.find_nearby_block_ingredients(entity, radius)
   local list = include_intermediates and all_ing or net_ing
-  local vals = value_spec.get_player_comb_values(player.index)
   local sec = section_util.get_or_create_combinator_section(entity)
   if not (sec and list) then
     return
   end
-  local recorded_kinds = {}
+  local robot_stack = request_presets.get_robot_stack_size(entity, player.force)
   for _, entry in ipairs(list) do
-    local target_val = 0
-    if use_configured then
-      local cfg_spec = (vals[entry.type] and vals[entry.type].current) or { value = 0, stacks = false }
-      target_val = value_spec.resolve_value_spec(cfg_spec, entry.type, entry.name)
-      if not recorded_kinds[entry.type] then
-        recorded_kinds[entry.type] = true
-        value_spec.record_comb_value(player.index, entry.type, cfg_spec)
-      end
+    local bucket = request_presets.combinator_bucket_for_sig(entry.type)
+    local preset
+    if preset_mode == "a" then
+      preset = request_presets.get_bound_preset(player.index, "a", bucket)
+    elseif preset_mode == "b" then
+      preset = request_presets.get_bound_preset(player.index, "b", bucket)
+    else
+      preset = request_presets.get_active_preset(player.index, bucket)
     end
-    local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, entry.type, entry.name, selected_q)
-    if not match_idx or (use_configured and match_flt and (match_flt.min or 0) == 0) then
-      section_util.set_signal_slot(sec, match_idx or next_empty, entry.type, entry.name, target_val, nil, selected_q)
+    local target_val = request_presets.eval_for_combinator_signal(preset, entity, player.force, entry.type, entry.name, robot_stack)
+    if target_val ~= nil then
+      local match_idx, match_flt, next_empty = section_util.find_signal_slot(sec, entry.type, entry.name, selected_q)
+      if not match_idx or (target_val ~= 0 and match_flt and (match_flt.min or 0) == 0) then
+        section_util.set_signal_slot(sec, match_idx or next_empty, entry.type, entry.name, target_val, nil, selected_q)
+      end
     end
     context_search.record_recent(storage, player.index, entry.type, entry.name)
   end

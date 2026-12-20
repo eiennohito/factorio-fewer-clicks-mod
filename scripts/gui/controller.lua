@@ -6,6 +6,7 @@ local context_search = require("scripts.search.context_search")
 local entity_config = require("scripts.gui.entity_config")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
+local request_presets = require("scripts.gui.request_presets")
 local entity_actions = require("scripts.gui.entity_actions")
 local tooltips = require("scripts.gui.tooltips")
 local renderer = require("scripts.gui.renderer")
@@ -202,6 +203,60 @@ local function commit_cond_preset_text(player_index, bucket, text, save_rollback
   return false
 end
 
+local function resolve_req_preset_bucket(etype, bucket)
+  if etype == "logistic-container" then
+    return request_presets.DEFAULT_BUCKET
+  end
+  if etype == "constant-combinator" then
+    if bucket == request_presets.BUCKET_COMBINATOR_FLUID then
+      return request_presets.BUCKET_COMBINATOR_FLUID
+    end
+    return request_presets.BUCKET_COMBINATOR_ITEM
+  end
+  return nil
+end
+
+local function commit_req_preset_text(player_index, bucket, text, save_rollback_tick, notify_invalid)
+  local player = game.get_player(player_index)
+  local entity = storage.open_gui_entity and storage.open_gui_entity[player_index]
+  if not (player and player.valid and entity and entity.valid) then
+    return false
+  end
+  local mapping, etype = entity_config.get_gui_mapping(entity)
+  local target_bucket = mapping and resolve_req_preset_bucket(etype, bucket) or nil
+  if not target_bucket then
+    return false
+  end
+  local trimmed = type(text) == "string" and text:match("^%s*(.-)%s*$") or ""
+  if trimmed == "" then
+    return false
+  end
+  local prev_snapshot = nil
+  if save_rollback_tick then
+    prev_snapshot = request_presets.copy_preset_list(request_presets.get_player_presets(player_index, target_bucket))
+  end
+  local recorded = request_presets.record_preset(player_index, text, true, target_bucket)
+  if not recorded then
+    if notify_invalid then
+      player.create_local_flying_text({
+        text = { "fewer-clicks.invalid-request-expr", trimmed },
+        create_at_cursor = true,
+      })
+    end
+    return false
+  end
+  if save_rollback_tick and prev_snapshot then
+    storage.last_close_commit = storage.last_close_commit or {}
+    storage.last_close_commit[player_index] = {
+      tick = save_rollback_tick,
+      kind = "request_preset",
+      bucket = target_bucket,
+      prev_request_presets = prev_snapshot,
+    }
+  end
+  return true
+end
+
 local function commit_dirty_textfield(player_index, should_render, close_tick)
   local dirty = storage.dirty_textfields and storage.dirty_textfields[player_index]
   if not dirty then
@@ -213,11 +268,10 @@ local function commit_dirty_textfield(player_index, should_render, close_tick)
   end
 
   local committed = false
-  if dirty.action == "comb_val_input" and dirty.value then
-    value_spec.record_comb_value(player_index, dirty.kind, dirty.value)
-    committed = true
-  elseif dirty.action == "cond_preset_input" then
+  if dirty.action == "cond_preset_input" then
     committed = commit_cond_preset_text(player_index, dirty.bucket, dirty.text, close_tick)
+  elseif dirty.action == "req_preset_input" then
+    committed = commit_req_preset_text(player_index, dirty.bucket, dirty.text, close_tick, false)
   end
 
   if should_render then
@@ -359,18 +413,45 @@ function M.on_gui_click(event)
   end
   local action = tags.action
 
-  if action == "comb_val_input" or action == "cond_preset_input" then
+  if action == "cond_preset_input" or action == "req_preset_input" then
     local dirty = storage.dirty_textfields and storage.dirty_textfields[player.index]
-    if dirty and (dirty.action ~= action or dirty.kind ~= tags.kind or dirty.bucket ~= tags.bucket) then
+    if dirty and (dirty.action ~= action or dirty.bucket ~= tags.bucket) then
       commit_dirty_textfield(player.index, false)
     end
     storage.focused_textfield = storage.focused_textfield or {}
     storage.focused_textfield[player.index] = {
       element = el,
       action = action,
-      kind = tags.kind,
       bucket = tags.bucket,
     }
+    return
+  end
+
+  if action == "req_preset_select" then
+    local dirty = storage.dirty_textfields and storage.dirty_textfields[player.index]
+    if dirty and dirty.action == "req_preset_input" then
+      storage.dirty_textfields[player.index] = nil
+    else
+      commit_dirty_textfield(player.index, false)
+    end
+    if storage.focused_textfield then
+      storage.focused_textfield[player.index] = nil
+    end
+
+    local preset_bucket = tags.bucket --[[@as string?]]
+    local preset_idx = tags.index --[[@as integer?]]
+    if event.control and event.button == defines.mouse_button_type.left then
+      request_presets.toggle_preset_lock(player.index, preset_idx, preset_bucket)
+    elseif event.control and event.button == defines.mouse_button_type.right then
+      request_presets.remove_preset(player.index, preset_idx, preset_bucket)
+    elseif event.shift and event.button == defines.mouse_button_type.left then
+      request_presets.bind_preset_slot(player.index, preset_idx, "a", preset_bucket)
+    elseif event.shift and event.button == defines.mouse_button_type.right then
+      request_presets.bind_preset_slot(player.index, preset_idx, "b", preset_bucket)
+    elseif event.button == defines.mouse_button_type.left then
+      request_presets.select_active_preset(player.index, preset_idx, preset_bucket)
+    end
+    render_and_sync(player, entity)
     return
   end
 
@@ -417,9 +498,10 @@ function M.on_gui_click(event)
     storage.selected_quality = storage.selected_quality or {}
     storage.selected_quality[player.index] = tags.quality
   elseif action == "add_block_ingredients" and etype == "constant-combinator" then
-    entity_actions.add_block_ingredients(player, entity, tags.include_intermediates == true, event.shift == true)
-  elseif action == "comb_val_preset" then
-    value_spec.record_comb_value(player.index, tags.kind --[[@as string]], { value = tags.val, stacks = tags.stacks == true })
+    local preset_mode = (event.shift and event.button == defines.mouse_button_type.right and "b")
+      or (event.shift and "a")
+      or "active"
+    entity_actions.add_block_ingredients(player, entity, tags.include_intermediates == true, preset_mode)
   end
 
   render_and_sync(player, entity)
@@ -435,7 +517,7 @@ function M.on_gui_text_changed(event)
   if not (tags and tags.mod == "fewer-clicks") then
     return
   end
-  if tags.action ~= "comb_val_input" and tags.action ~= "cond_preset_input" then
+  if tags.action ~= "cond_preset_input" and tags.action ~= "req_preset_input" then
     return
   end
 
@@ -443,44 +525,19 @@ function M.on_gui_text_changed(event)
   storage.focused_textfield[event.player_index] = {
     element = el,
     action = tags.action,
-    kind = tags.kind,
     bucket = tags.bucket,
   }
 
-  if tags.action == "cond_preset_input" then
-    local trimmed = el.text and el.text:match("^%s*(.-)%s*$") or ""
-    storage.dirty_textfields = storage.dirty_textfields or {}
-    if trimmed == "" then
-      storage.dirty_textfields[event.player_index] = nil
-    else
-      storage.dirty_textfields[event.player_index] = {
-        action = "cond_preset_input",
-        bucket = tags.bucket,
-        text = el.text,
-      }
-    end
-    return
-  end
-
-  local spec = value_spec.parse_value_spec(el.text, tags.kind == "item")
-  if not spec then
-    if storage.dirty_textfields then
-      storage.dirty_textfields[event.player_index] = nil
-    end
-    return
-  end
-
+  local trimmed = el.text and el.text:match("^%s*(.-)%s*$") or ""
   storage.dirty_textfields = storage.dirty_textfields or {}
-  storage.dirty_textfields[event.player_index] = {
-    action = tags.action,
-    kind = tags.kind,
-    value = spec,
-  }
-
-  local vals = value_spec.get_player_comb_values(event.player_index)
-  local entry = vals[tags.kind]
-  if entry then
-    entry.current = spec
+  if trimmed == "" then
+    storage.dirty_textfields[event.player_index] = nil
+  else
+    storage.dirty_textfields[event.player_index] = {
+      action = tags.action,
+      bucket = tags.bucket,
+      text = el.text,
+    }
   end
 end
 
@@ -494,7 +551,7 @@ function M.on_gui_confirmed(event)
   if not (tags and tags.mod == "fewer-clicks") then
     return
   end
-  if tags.action ~= "comb_val_input" and tags.action ~= "cond_preset_input" then
+  if tags.action ~= "cond_preset_input" and tags.action ~= "req_preset_input" then
     return
   end
 
@@ -507,11 +564,8 @@ function M.on_gui_confirmed(event)
 
   if tags.action == "cond_preset_input" then
     commit_cond_preset_text(event.player_index, tags.bucket, el.text, nil)
-  else
-    local spec = value_spec.parse_value_spec(el.text, tags.kind == "item")
-    if spec then
-      value_spec.record_comb_value(event.player_index, tags.kind --[[@as string]], spec)
-    end
+  elseif tags.action == "req_preset_input" then
+    commit_req_preset_text(event.player_index, tags.bucket, el.text, nil, true)
   end
 
   local player = game.get_player(event.player_index)
@@ -526,39 +580,25 @@ function M.on_confirm_gui(event)
   local idx = event.player_index
   local dirty = storage.dirty_textfields and storage.dirty_textfields[idx]
   local focused = storage.focused_textfield and storage.focused_textfield[idx]
-  -- Do not intercept E / confirm-gui as confirm for the condition preset input.
-  if (dirty and dirty.action == "cond_preset_input") or (focused and focused.action == "cond_preset_input") then
+  -- Do not intercept E / confirm-gui as confirm for preset inputs.
+  if (dirty and (dirty.action == "cond_preset_input" or dirty.action == "req_preset_input"))
+    or (focused and (focused.action == "cond_preset_input" or focused.action == "req_preset_input"))
+  then
     return
   end
-
-  if commit_dirty_textfield(idx, true) then
-    return
-  end
-  if not (focused and focused.element and focused.element.valid) then
-    return
-  end
-  storage.focused_textfield[idx] = nil
-  local spec = value_spec.parse_value_spec(focused.element.text, focused.kind == "item")
-  if spec then
-    value_spec.record_comb_value(idx, focused.kind, spec)
-  end
-  local player = game.get_player(idx)
-  local entity = storage.open_gui_entity and storage.open_gui_entity[idx]
-  if player and player.valid and entity and entity.valid then
-    render_and_sync(player, entity)
-  end
+  commit_dirty_textfield(idx, true)
 end
 
 ---@param event CustomInputEvent
 function M.on_cancel_gui(event)
   local idx = event.player_index
   local dirty = storage.dirty_textfields and storage.dirty_textfields[idx]
-  local had_preset_draft = dirty and dirty.action == "cond_preset_input"
+  local had_preset_draft = dirty and (dirty.action == "cond_preset_input" or dirty.action == "req_preset_input")
   if dirty then
     storage.dirty_textfields[idx] = nil
   end
   local focused = storage.focused_textfield and storage.focused_textfield[idx]
-  if focused and focused.action == "cond_preset_input" then
+  if focused and (focused.action == "cond_preset_input" or focused.action == "req_preset_input") then
     had_preset_draft = true
   end
   if storage.focused_textfield then
@@ -570,6 +610,16 @@ function M.on_cancel_gui(event)
     storage.last_close_commit[idx] = nil
   end
   if rollback and rollback.tick == event.tick then
+    if rollback.kind == "request_preset" then
+      if rollback.bucket and rollback.prev_request_presets then
+        storage.request_presets = storage.request_presets or {}
+        if type(storage.request_presets[idx]) ~= "table" or storage.request_presets[idx][1] ~= nil then
+          storage.request_presets[idx] = {}
+        end
+        storage.request_presets[idx][rollback.bucket] = rollback.prev_request_presets
+      end
+      return
+    end
     entity_actions.restore_raw_condition_state(rollback)
     if storage.condition_presets and rollback.bucket and rollback.prev_presets then
       storage.condition_presets[idx] = storage.condition_presets[idx] or {}
@@ -608,15 +658,17 @@ function M.on_gui_hover(event)
     local entity = storage.open_gui_entity and storage.open_gui_entity[event.player_index]
     local player = game.get_player(event.player_index)
     if player and player.valid and entity and entity.valid then
+      local saved_reasons = tags.reasons --[[@as table[]?]]
       local new_tags = {}
       for k, v in pairs(tags) do
         new_tags[k] = v
       end
       new_tags.recipe_pending = nil
+      new_tags.reasons = nil
       el.tags = new_tags
 
-      local _, etype = entity_config.get_gui_mapping(entity)
-      if etype == "logistic-container" or etype == "constant-combinator" then
+      local mapping, etype = entity_config.get_gui_mapping(entity)
+      if mapping and (etype == "logistic-container" or etype == "constant-combinator") then
         local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
         local rec = context_search.find_recipe_for_signal(
           entity,
@@ -626,9 +678,29 @@ function M.on_gui_hover(event)
           radius,
           etype == "logistic-container"
         )
-        local preview = tooltips.format_recipe_preview(rec, etype, entity_util.get_player_quality(player))
-        if preview then
-          el.tooltip = { "", el.tooltip, "\n", { "fewer-clicks.tooltip-recipe-preview", preview } }
+        if rec then
+          local selected_q = entity_util.get_player_quality(player)
+          local robot_stack = request_presets.get_robot_stack_size(entity, player.force)
+          local state = entity_config.get_active_state(entity, etype, mapping, selected_q)
+          local preview = tooltips.format_recipe_preview(rec, etype, selected_q, event.player_index, robot_stack)
+          local cand_preset_ctx = {
+            entity = entity,
+            robot_stack = robot_stack,
+            recipe = rec,
+          }
+          el.tooltip = tooltips.build_candidate_tooltip(
+            player,
+            etype,
+            mapping,
+            state,
+            tags.sig_type --[[@as string]],
+            tags.sig_name --[[@as string]],
+            state.has_filter_slots,
+            saved_reasons,
+            selected_q,
+            preview,
+            cand_preset_ctx
+          )
         end
       end
     end

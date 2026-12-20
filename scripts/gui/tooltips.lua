@@ -5,6 +5,7 @@ local section_util = require("scripts.common.section_util")
 local value_spec = require("scripts.common.value_spec")
 local entity_config = require("scripts.gui.entity_config")
 local condition_presets = require("scripts.gui.condition_presets")
+local request_presets = require("scripts.gui.request_presets")
 
 local M = {}
 
@@ -12,8 +13,10 @@ local M = {}
 ---@param recipe (LuaRecipe|LuaRecipePrototype)?
 ---@param etype string
 ---@param selected_q? string
+---@param player_index? uint
+---@param robot_stack? integer
 ---@return string?
-function M.format_recipe_preview(recipe, etype, selected_q)
+function M.format_recipe_preview(recipe, etype, selected_q, player_index, robot_stack)
   if not recipe then
     return nil
   end
@@ -21,6 +24,7 @@ function M.format_recipe_preview(recipe, etype, selected_q)
   local count = 0
   local total = 0
   local is_chest = (etype == "logistic-container")
+  local is_comb = (etype == "constant-combinator")
   local limit = is_chest and 8 or 10
 
   for _, ing in ipairs(recipe.ingredients) do
@@ -36,9 +40,25 @@ function M.format_recipe_preview(recipe, etype, selected_q)
         count = count + 1
         local icon = entity_util.make_signal_richtext(ing.type, ing.name, selected_q)
         if is_chest then
-          local ing_stack = (prototypes.item[ing.name] and prototypes.item[ing.name].stack_size) or 50
-          local add_qty = math.min(math.max(1, math.ceil(ing.amount or 1)), ing_stack)
+          local add_qty = nil
+          if player_index then
+            local p = request_presets.get_active_preset(player_index, request_presets.DEFAULT_BUCKET)
+            add_qty = request_presets.eval_for_ingredient(p, ing, recipe, robot_stack)
+          end
+          if not add_qty then
+            local ing_stack = (prototypes.item[ing.name] and prototypes.item[ing.name].stack_size) or 50
+            add_qty = math.min(math.max(1, math.ceil(ing.amount or 1)), ing_stack)
+          end
           parts[#parts + 1] = icon .. "×" .. value_spec.format_si_number(add_qty, false)
+        elseif is_comb and player_index then
+          local bucket = request_presets.combinator_bucket_for_sig(ing.type)
+          local p = request_presets.get_active_preset(player_index, bucket)
+          local qty = request_presets.eval_for_combinator_ingredient(p, ing, recipe, robot_stack)
+          if qty ~= nil then
+            parts[#parts + 1] = icon .. "×" .. value_spec.format_si_number(qty, false)
+          else
+            parts[#parts + 1] = icon
+          end
         else
           parts[#parts + 1] = icon
         end
@@ -87,8 +107,9 @@ end
 ---@param list table[]
 ---@param include_intermediates boolean
 ---@param selected_q string
+---@param robot_stack? integer
 ---@return LocalisedString
-function M.build_block_ingredients_tooltip(player, entity, list, include_intermediates, selected_q)
+function M.build_block_ingredients_tooltip(player, entity, list, include_intermediates, selected_q, robot_stack)
   local lines = {}
   if include_intermediates then
     lines[#lines + 1] = { "fewer-clicks.tooltip-all-ingredients-header", tostring(#list) }
@@ -98,7 +119,6 @@ function M.build_block_ingredients_tooltip(player, entity, list, include_interme
 
   local ok_cb, cb = pcall(function() return entity.get_control_behavior() end)
   local sec = ok_cb and section_util.find_unnamed_manual_section(cb) or nil
-  local vals = value_spec.get_player_comb_values(player.index)
 
   local limit = math.min(16, #list)
   for i = 1, limit do
@@ -107,14 +127,11 @@ function M.build_block_ingredients_tooltip(player, entity, list, include_interme
     local proto = prototypes[entry.type] and prototypes[entry.type][entry.name]
     local label = (proto and proto.localised_name) or entry.name
 
-    local cfg_spec = (vals[entry.type] and vals[entry.type].current) or { value = 0, stacks = false }
-    local shift_val = value_spec.resolve_value_spec(cfg_spec, entry.type, entry.name)
-    local shift_str
-    if cfg_spec.stacks and entry.type == "item" then
-      shift_str = value_spec.format_value_spec(cfg_spec, true) .. " (" .. value_spec.format_si_number(shift_val, false) .. ")"
-    else
-      shift_str = value_spec.format_si_number(shift_val, true)
-    end
+    local bucket = request_presets.combinator_bucket_for_sig(entry.type)
+    local p_active = request_presets.get_active_preset(player.index, bucket)
+    local p_a = request_presets.get_bound_preset(player.index, "a", bucket)
+    local active_str = request_presets.format_combinator_action_text(p_active, entity, player.force, entry.type, entry.name, robot_stack, true)
+    local lmb_str = request_presets.format_combinator_action_text(p_a, entity, player.force, entry.type, entry.name, robot_stack, true)
 
     local match_idx, match_flt = nil, nil
     if sec then
@@ -122,9 +139,9 @@ function M.build_block_ingredients_tooltip(player, entity, list, include_interme
     end
 
     if not match_idx then
-      lines[#lines + 1] = { "fewer-clicks.tooltip-block-item-add", icon, label, shift_str }
+      lines[#lines + 1] = { "fewer-clicks.tooltip-block-item-add", icon, label, active_str, lmb_str }
     elseif (match_flt and (match_flt.min or 0) == 0) then
-      lines[#lines + 1] = { "fewer-clicks.tooltip-block-item-zero", icon, label, shift_str }
+      lines[#lines + 1] = { "fewer-clicks.tooltip-block-item-zero", icon, label, active_str, lmb_str }
     else
       lines[#lines + 1] = {
         "fewer-clicks.tooltip-block-item-exists",
@@ -154,8 +171,9 @@ end
 ---@param reasons? table[]
 ---@param selected_q string
 ---@param recipe_preview? string
+---@param preset_ctx? table
 ---@return LocalisedString
-function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_name, can_filter, reasons, selected_q, recipe_preview)
+function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_name, can_filter, reasons, selected_q, recipe_preview, preset_ctx)
   local proto = entity_util.get_signal_proto(sig_type, sig_name)
   local label = proto and proto.localised_name or sig_name
   local icon = entity_util.make_signal_richtext(sig_type, sig_name, selected_q)
@@ -213,19 +231,41 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
   elseif etype == "splitter" or etype == "lane-splitter" then
     base = { "fewer-clicks.tooltip-splitter", icon, label }
   elseif etype == "logistic-container" then
-    local stack = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-    base = { "fewer-clicks.tooltip-logistic-chest", icon, label, tostring(stack) }
+    local p_active = request_presets.get_active_preset(player.index, request_presets.DEFAULT_BUCKET)
+    local p_a = request_presets.get_bound_preset(player.index, "a", request_presets.DEFAULT_BUCKET)
+    local p_b = request_presets.get_bound_preset(player.index, "b", request_presets.DEFAULT_BUCKET)
+    local c_ent = preset_ctx and preset_ctx.entity or nil
+    local c_r = preset_ctx and preset_ctx.robot_stack or nil
+    local c_rec = preset_ctx and preset_ctx.recipe or nil
+    local first_ing = request_presets.find_first_item_ingredient(c_rec)
+    local active_text = request_presets.format_item_action_text(p_active, c_ent, player.force, sig_name, c_r)
+    local lmb_text = request_presets.format_item_action_text(p_a, c_ent, player.force, sig_name, c_r)
+    local rmb_active_text = request_presets.format_ingredient_action_text(p_active, first_ing, c_rec, c_r, selected_q)
+    local rmb_bound_text = request_presets.format_ingredient_action_text(p_b, first_ing, c_rec, c_r, selected_q)
+    base = { "fewer-clicks.tooltip-logistic-chest", icon, label, active_text, lmb_text, rmb_active_text, rmb_bound_text }
   elseif etype == "constant-combinator" then
-    local vals = value_spec.get_player_comb_values(player.index)
-    local cfg = vals[sig_type] and vals[sig_type].current or { value = 0, stacks = false }
-    local cfg_text
-    if cfg.stacks and sig_type == "item" then
-      local resolved = value_spec.resolve_value_spec(cfg, sig_type, sig_name)
-      cfg_text = value_spec.format_value_spec(cfg, true) .. " (" .. value_spec.format_si_number(resolved, false) .. ")"
+    local bucket = request_presets.combinator_bucket_for_sig(sig_type)
+    local p_active = request_presets.get_active_preset(player.index, bucket)
+    local p_a = request_presets.get_bound_preset(player.index, "a", bucket)
+    local p_b = request_presets.get_bound_preset(player.index, "b", bucket)
+    local c_ent = preset_ctx and preset_ctx.entity or nil
+    local c_r = preset_ctx and preset_ctx.robot_stack or nil
+    local c_rec = preset_ctx and preset_ctx.recipe or nil
+    local first_ing = request_presets.find_first_item_ingredient(c_rec)
+    local active_text = request_presets.format_combinator_action_text(p_active, c_ent, player.force, sig_type, sig_name, c_r)
+    local lmb_text = request_presets.format_combinator_action_text(p_a, c_ent, player.force, sig_type, sig_name, c_r)
+    local rmb_active_text
+    local rmb_bound_text
+    if first_ing then
+      local p_ing_active = request_presets.get_active_preset(player.index, request_presets.BUCKET_COMBINATOR_ITEM)
+      local p_ing_b = request_presets.get_bound_preset(player.index, "b", request_presets.BUCKET_COMBINATOR_ITEM)
+      rmb_active_text = request_presets.format_combinator_ingredient_action_text(p_ing_active, first_ing, c_rec, c_r, selected_q)
+      rmb_bound_text = request_presets.format_combinator_ingredient_action_text(p_ing_b, first_ing, c_rec, c_r, selected_q)
     else
-      cfg_text = value_spec.format_value_spec(cfg, false)
+      rmb_active_text = "[color=#ffe6c0]" .. p_active.expr .. "[/color]"
+      rmb_bound_text = "[color=#ffe6c0]" .. p_b.expr .. "[/color]"
     end
-    base = { "fewer-clicks.tooltip-constant-combinator", icon, label, cfg_text }
+    base = { "fewer-clicks.tooltip-constant-combinator", icon, label, active_text, lmb_text, rmb_active_text, rmb_bound_text }
   elseif etype == "arithmetic-combinator" then
     base = { "fewer-clicks.tooltip-arithmetic-combinator", icon, label }
   elseif etype == "decider-combinator" then

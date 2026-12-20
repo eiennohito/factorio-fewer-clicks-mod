@@ -1,4 +1,4 @@
--- Value parsing, SI/stack formatting, int32 clamping, and combinator value history.
+-- Value parsing, SI/stack formatting, int32 clamping, and preset limit settings.
 
 local M = {}
 
@@ -62,16 +62,6 @@ function M.normalize_val_spec(raw)
     return { value = M.clamp_int32(raw), stacks = false }
   end
   return { value = 0, stacks = false }
-end
-
---- Compare two value specs after normalization.
----@param a any
----@param b any
----@return boolean
-function M.val_specs_equal(a, b)
-  local na = M.normalize_val_spec(a)
-  local nb = M.normalize_val_spec(b)
-  return na.stacks == nb.stacks and na.value == nb.value
 end
 
 --- Parse a numeric expression with optional k/M/G SI suffix and optional trailing `x` stack marker.
@@ -197,23 +187,6 @@ function M.format_value_spec(spec, lossless)
   return num_str
 end
 
---- Resolve a value spec to an int32 count, multiplying by item stack size if `stacks` is true.
----@param spec any
----@param sig_type? string
----@param sig_name? string
----@return integer
-function M.resolve_value_spec(spec, sig_type, sig_name)
-  local s = M.normalize_val_spec(spec)
-  if not s.stacks then
-    return M.clamp_int32(s.value)
-  end
-  if sig_type == "item" and sig_name then
-    local stack = (prototypes.item[sig_name] and prototypes.item[sig_name].stack_size) or 50
-    return M.clamp_int32(s.value * stack)
-  end
-  return M.clamp_int32(s.value)
-end
-
 --- Read the player's configured max saved presets count.
 ---@param player_index? uint
 ---@return integer
@@ -241,83 +214,6 @@ function M.is_auto_save_presets_enabled(player_index)
     end
   end
   return false
-end
-
-local function normalize_value_bucket(bucket, keep_zero, max_hist)
-  bucket.current = M.normalize_val_spec(bucket.current)
-  local limit = max_hist or M.DEFAULT_MAX_PRESETS
-  local new_hist = {}
-  if bucket.history then
-    for _, h in ipairs(bucket.history) do
-      local nh = M.normalize_val_spec(h)
-      if keep_zero or nh.value ~= 0 then
-        local dup = false
-        for _, ex in ipairs(new_hist) do
-          if M.val_specs_equal(ex, nh) then
-            dup = true
-            break
-          end
-        end
-        if not dup then
-          new_hist[#new_hist + 1] = nh
-          if #new_hist >= limit then
-            break
-          end
-        end
-      end
-    end
-  end
-  bucket.history = new_hist
-end
-
---- Return (and lazily initialize/normalize) the player's constant-combinator value presets.
----@param player_index uint
----@return table
-function M.get_player_comb_values(player_index)
-  storage.combinator_values = storage.combinator_values or {}
-  local limit = M.get_player_max_presets(player_index)
-  local vals = storage.combinator_values[player_index]
-  if not vals then
-    vals = {
-      item = { current = { value = -40, stacks = false }, history = { { value = -40, stacks = false } } },
-      fluid = { current = { value = -50000, stacks = false }, history = { { value = -50000, stacks = false } } },
-    }
-    storage.combinator_values[player_index] = vals
-  else
-    normalize_value_bucket(vals.item, false, limit)
-    normalize_value_bucket(vals.fluid, false, limit)
-  end
-  return vals
-end
-
---- Set the current combinator value for `kind` and push non-zero values to MRU history.
----@param player_index uint
----@param kind string
----@param raw_spec any
-function M.record_comb_value(player_index, kind, raw_spec)
-  if kind ~= "item" and kind ~= "fluid" then
-    return
-  end
-  local spec = M.normalize_val_spec(raw_spec)
-  if kind == "fluid" then
-    spec = { value = M.clamp_int32(spec.value), stacks = false }
-  end
-  local limit = M.get_player_max_presets(player_index)
-  local vals = M.get_player_comb_values(player_index)
-  local entry = vals[kind]
-  entry.current = spec
-  if spec.value ~= 0 then
-    local hist = entry.history
-    for i = #hist, 1, -1 do
-      if M.val_specs_equal(hist[i], spec) then
-        table.remove(hist, i)
-      end
-    end
-    table.insert(hist, 1, spec)
-    while #hist > limit do
-      table.remove(hist)
-    end
-  end
 end
 
 return M

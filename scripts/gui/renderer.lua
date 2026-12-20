@@ -1,12 +1,12 @@
 -- Pure GUI construction, destruction, and in-place station section patching for Fewer Clicks.
 
 local entity_util = require("scripts.common.entity_util")
-local value_spec = require("scripts.common.value_spec")
 local context_search = require("scripts.search.context_search")
 local station_stacks = require("scripts.station.stacks")
 local reservoir_check = require("scripts.station.reservoir_check")
 local entity_config = require("scripts.gui.entity_config")
 local condition_presets = require("scripts.gui.condition_presets")
+local request_presets = require("scripts.gui.request_presets")
 local tooltips = require("scripts.gui.tooltips")
 
 local M = {}
@@ -135,7 +135,7 @@ local function render_quality_bar(frame, unlocked_qualities, selected_q)
   end
 end
 
-local function render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius)
+local function render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius, robot_stack)
   if #candidates == 0 then
     return
   end
@@ -191,8 +191,9 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
 
     local recipe_preview = nil
     local recipe_pending = nil
+    local rec = nil
     if need_recipe_preview then
-      local rec = context_search.find_recipe_fast(
+      rec = context_search.find_recipe_fast(
         nearby_recipes,
         player.force,
         cand.type,
@@ -200,11 +201,17 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
         etype == "logistic-container"
       )
       if rec then
-        recipe_preview = tooltips.format_recipe_preview(rec, etype, selected_q)
+        recipe_preview = tooltips.format_recipe_preview(rec, etype, selected_q, player.index, robot_stack)
       else
         recipe_pending = true
       end
     end
+
+    local cand_preset_ctx = need_recipe_preview and {
+      entity = entity,
+      robot_stack = robot_stack,
+      recipe = rec,
+    } or nil
 
     local btn_tags = {
       mod = "fewer-clicks",
@@ -214,6 +221,7 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
     }
     if recipe_pending then
       btn_tags.recipe_pending = true
+      btn_tags.reasons = cand.reasons
     end
     local btn = tbl.add({
       type = "sprite-button",
@@ -221,7 +229,7 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
       style = btn_style,
       number = btn_number,
       raise_hover_events = true,
-      tooltip = tooltips.build_candidate_tooltip(player, etype, mapping, state, cand.type, cand.name, state.has_filter_slots, cand.reasons, selected_q, recipe_preview),
+      tooltip = tooltips.build_candidate_tooltip(player, etype, mapping, state, cand.type, cand.name, state.has_filter_slots, cand.reasons, selected_q, recipe_preview, cand_preset_ctx),
       tags = btn_tags,
     })
     if is_toggled then
@@ -230,14 +238,50 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
   end
 end
 
-local function render_combinator_controls(frame, player, entity, net_ing, all_ing, selected_q)
-  local vals = value_spec.get_player_comb_values(player.index)
+local function render_preset_chips(frame, player_index, bucket)
+  local presets = request_presets.get_player_presets(player_index, bucket)
+  if #presets == 0 then
+    return
+  end
+  local cur_row = nil
+  local row_width = 0
+  local max_row_width = 168
+  for i, p in ipairs(presets) do
+    local w = request_presets.estimate_chip_width(p)
+    if not cur_row or (row_width > 0 and row_width + 2 + w > max_row_width) then
+      cur_row = frame.add({ type = "flow", direction = "horizontal" })
+      cur_row.style.top_margin = 2
+      cur_row.style.horizontal_spacing = 2
+      row_width = 0
+    else
+      row_width = row_width + 2
+    end
+    row_width = row_width + w
+
+    make_chip_button(
+      cur_row,
+      request_presets.format_preset_caption(p),
+      request_presets.build_preset_tooltip(p),
+      { mod = "fewer-clicks", action = "req_preset_select", bucket = bucket, index = i },
+      p.active == true
+    )
+  end
+end
+
+local function render_combinator_controls(frame, player, entity, net_ing, all_ing, selected_q, robot_stack)
   local value_rows = {
-    { kind = "item", label_key = "fewer-clicks.label-item-value" },
-    { kind = "fluid", label_key = "fewer-clicks.label-fluid-value" },
+    {
+      bucket = request_presets.BUCKET_COMBINATOR_ITEM,
+      label_key = "fewer-clicks.label-item-value",
+      tip = { "fewer-clicks.tooltip-comb-preset-input-item", tostring(robot_stack or 1) },
+    },
+    {
+      bucket = request_presets.BUCKET_COMBINATOR_FLUID,
+      label_key = "fewer-clicks.label-fluid-value",
+      tip = { "fewer-clicks.tooltip-comb-preset-input-fluid" },
+    },
   }
   for _, row_spec in ipairs(value_rows) do
-    local entry = vals[row_spec.kind]
     local row = frame.add({ type = "flow", direction = "horizontal" })
     row.style.top_margin = 4
     row.style.vertical_align = "center"
@@ -248,33 +292,14 @@ local function render_combinator_controls(frame, player, entity, net_ing, all_in
 
     local tf = row.add({
       type = "textfield",
-      text = value_spec.format_value_spec(entry.current, true),
+      text = "",
       lose_focus_on_confirm = true,
-      tooltip = { "fewer-clicks.tooltip-comb-val-input-" .. row_spec.kind },
-      tags = { mod = "fewer-clicks", action = "comb_val_input", kind = row_spec.kind },
+      tooltip = row_spec.tip,
+      tags = { mod = "fewer-clicks", action = "req_preset_input", bucket = row_spec.bucket },
     })
-    tf.style.width = 74
+    tf.style.width = 124
 
-    if entry.history and #entry.history > 0 then
-      local hist_flow = frame.add({ type = "flow", direction = "horizontal" })
-      hist_flow.style.top_margin = 2
-      hist_flow.style.horizontal_spacing = 2
-      for _, hspec in ipairs(entry.history) do
-        local chip_tip
-        if hspec.stacks then
-          chip_tip = { "fewer-clicks.tooltip-comb-val-preset-stacks", value_spec.format_value_spec(hspec, true) }
-        else
-          chip_tip = { "fewer-clicks.tooltip-comb-val-preset", value_spec.format_si_number(hspec.value, true) }
-        end
-        make_chip_button(
-          hist_flow,
-          value_spec.format_value_spec(hspec, false),
-          chip_tip,
-          { mod = "fewer-clicks", action = "comb_val_preset", kind = row_spec.kind, val = hspec.value, stacks = hspec.stacks },
-          value_spec.val_specs_equal(entry.current, hspec)
-        )
-      end
-    end
+    render_preset_chips(frame, player.index, row_spec.bucket)
   end
 
   if all_ing and #all_ing > 0 then
@@ -285,7 +310,7 @@ local function render_combinator_controls(frame, player, entity, net_ing, all_in
       make_chip_button(
         ing_flow,
         { "fewer-clicks.btn-block-inputs", tostring(#net_ing) },
-        tooltips.build_block_ingredients_tooltip(player, entity, net_ing, false, selected_q),
+        tooltips.build_block_ingredients_tooltip(player, entity, net_ing, false, selected_q, robot_stack),
         { mod = "fewer-clicks", action = "add_block_ingredients", include_intermediates = false },
         false
       )
@@ -294,7 +319,7 @@ local function render_combinator_controls(frame, player, entity, net_ing, all_in
       make_chip_button(
         ing_flow,
         { "fewer-clicks.btn-all-ingredients", tostring(#all_ing) },
-        tooltips.build_block_ingredients_tooltip(player, entity, all_ing, true, selected_q),
+        tooltips.build_block_ingredients_tooltip(player, entity, all_ing, true, selected_q, robot_stack),
         { mod = "fewer-clicks", action = "add_block_ingredients", include_intermediates = true },
         false
       )
@@ -383,6 +408,23 @@ local function render_condition_bar(frame, player, entity, etype, state, selecte
   end
 end
 
+local function render_request_preset_bar(frame, player, robot_stack)
+  local input_flow = frame.add({ type = "flow", direction = "horizontal" })
+  input_flow.style.top_margin = 4
+  input_flow.style.vertical_align = "center"
+
+  local tf = input_flow.add({
+    type = "textfield",
+    text = "",
+    lose_focus_on_confirm = true,
+    tooltip = { "fewer-clicks.tooltip-req-preset-input", tostring(robot_stack or 1) },
+    tags = { mod = "fewer-clicks", action = "req_preset_input", bucket = request_presets.DEFAULT_BUCKET },
+  })
+  tf.style.width = 164
+
+  render_preset_chips(frame, player.index, request_presets.DEFAULT_BUCKET)
+end
+
 --- Render the relative helper GUI for `player` and `entity`.
 --- Does not mutate `open_station_combinators` or register tick handlers.
 ---@param player LuaPlayer
@@ -431,10 +473,17 @@ function M.render(player, entity)
 
   local can_cond_ui = entity_config.supports_condition_ui(etype, mapping)
   local show_condition_bar = can_cond_ui and state.is_connected == true
+  local show_request_bar = (etype == "logistic-container")
+  local show_combinator_bar = (etype == "constant-combinator")
+  local robot_stack = (show_request_bar or show_combinator_bar)
+    and request_presets.get_robot_stack_size(entity, player.force)
+    or nil
 
   if #candidates == 0
     and not active_sig_name
     and not show_condition_bar
+    and not show_request_bar
+    and not show_combinator_bar
     and not next(state.active_filters)
     and not next(state.active_signal_set)
     and not (all_ing and #all_ing > 0)
@@ -457,11 +506,15 @@ function M.render(player, entity)
   })
 
   render_quality_bar(frame, unlocked_qualities, selected_q)
-  render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius)
+  render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius, robot_stack)
 
-  if etype == "constant-combinator" then
-    render_combinator_controls(frame, player, entity, net_ing, all_ing, selected_q)
+  if show_combinator_bar then
+    render_combinator_controls(frame, player, entity, net_ing, all_ing, selected_q, robot_stack)
     render_station_section(frame, station_summary, reservoir_prob)
+  end
+
+  if show_request_bar then
+    render_request_preset_bar(frame, player, robot_stack)
   end
 
   if show_condition_bar then

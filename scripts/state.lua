@@ -8,8 +8,8 @@ local PLAYER_STORAGE_KEYS = {
   "hovered_signal",
   "dirty_textfields",
   "focused_textfield",
-  "combinator_values",
   "condition_presets",
+  "request_presets",
   "open_cond_snapshots",
   "last_close_commit",
   "selected_quality",
@@ -20,6 +20,7 @@ local PLAYER_STORAGE_KEYS = {
 
 local LEGACY_PLAYER_KEYS = {
   "condition_constants",
+  "combinator_values",
 }
 
 --- Initialize all top-level storage tables required by Fewer Clicks.
