@@ -70,6 +70,11 @@ function(event)
   controller.on_pipette(event)
 end)
 
+script.on_event("fewer-clicks-pipette-alt", ---@param event CustomInputEvent
+function(event)
+  controller.on_pipette_alt(event)
+end)
+
 script.on_event("fewer-clicks-confirm-gui", ---@param event CustomInputEvent
 function(event)
   controller.on_confirm_gui(event)

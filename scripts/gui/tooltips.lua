@@ -3,9 +3,11 @@
 local entity_util = require("scripts.common.entity_util")
 local section_util = require("scripts.common.section_util")
 local value_spec = require("scripts.common.value_spec")
+local packing = require("scripts.search.packing")
 local entity_config = require("scripts.gui.entity_config")
 local condition_presets = require("scripts.gui.condition_presets")
 local request_presets = require("scripts.gui.request_presets")
+local mask_editor = require("scripts.gui.mask_editor")
 
 local M = {}
 
@@ -280,6 +282,32 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
     local rmb_active_text = request_presets.format_ingredient_action_text(p_active, first_ing, c_rec, c_r, selected_q)
     local rmb_bound_text = request_presets.format_ingredient_action_text(p_b, first_ing, c_rec, c_r, selected_q)
     base = { "fewer-clicks.tooltip-logistic-chest", icon, label, active_text, lmb_text, rmb_active_text, rmb_bound_text }
+  elseif etype == "constant-combinator" and sig_type == "virtual" then
+    base = { "fewer-clicks.tooltip-constant-combinator-virtual", icon, label }
+    local sig_key = sig_type .. "/" .. sig_name
+    if state and state.active_signal_set and state.active_signal_set[sig_key] then
+      local cur_val = state.active_signals and state.active_signals[sig_key] or 0
+      base = {
+        "",
+        base,
+        "\n",
+        {
+          "fewer-clicks.tooltip-mask-current",
+          mask_editor.format_hex(cur_val),
+          tostring(cur_val),
+          mask_editor.format_bits_summary(cur_val),
+        },
+      }
+      local note = player.force and mask_editor.describe_mask(player.force.index, sig_name, cur_val) or nil
+      if note then
+        base = {
+          "",
+          base,
+          "\n",
+          { "fewer-clicks.tooltip-mask-note", note },
+        }
+      end
+    end
   elseif etype == "constant-combinator" then
     local bucket = request_presets.combinator_bucket_for_sig(sig_type)
     local p_active = request_presets.get_active_preset(player.index, bucket)
@@ -305,12 +333,46 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
     base = { "fewer-clicks.tooltip-constant-combinator", icon, label, active_text, lmb_text, rmb_active_text, rmb_bound_text }
   elseif etype == "arithmetic-combinator" then
     base = { "fewer-clicks.tooltip-arithmetic-combinator", icon, label }
+  elseif etype == "decider-combinator" and sig_type == "virtual" then
+    base = { "fewer-clicks.tooltip-decider-combinator-virtual", icon, label }
+    local sig_key = sig_type .. "/" .. sig_name
+    if state and state.active_signals and state.active_signals[sig_key] ~= nil then
+      local cur_val = state.active_signals[sig_key]
+      base = {
+        "",
+        base,
+        "\n",
+        {
+          "fewer-clicks.tooltip-mask-current",
+          mask_editor.format_hex(cur_val),
+          tostring(cur_val),
+          mask_editor.format_bits_summary(cur_val),
+        },
+      }
+      local note = player.force and mask_editor.describe_mask(player.force.index, sig_name, cur_val) or nil
+      if note then
+        base = {
+          "",
+          base,
+          "\n",
+          { "fewer-clicks.tooltip-mask-note", note },
+        }
+      end
+    end
   elseif etype == "decider-combinator" then
     base = { "fewer-clicks.tooltip-decider-combinator", icon, label }
   end
 
   ---@type LocalisedString[]
   local parts = { "", base }
+  local comp = packing.get_unlocked_complementary(sig_type, sig_name, player.force)
+  if comp then
+    local comp_proto = entity_util.get_signal_proto(comp.type, comp.name)
+    local comp_label = comp_proto and comp_proto.localised_name or comp.name
+    local comp_icon = entity_util.make_signal_richtext(comp.type, comp.name, selected_q)
+    parts[#parts + 1] = "\n"
+    parts[#parts + 1] = { "fewer-clicks.tooltip-alt-complementary", comp_icon, comp_label }
+  end
   if recipe_preview then
     parts[#parts + 1] = "\n"
     parts[#parts + 1] = { "fewer-clicks.tooltip-recipe-preview", recipe_preview }

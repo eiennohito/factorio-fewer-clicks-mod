@@ -5,6 +5,7 @@ local entity_util = require("scripts.common.entity_util")
 local scorer = require("scripts.search.scorer")
 local recipes = require("scripts.search.recipes")
 local extractors = require("scripts.search.extractors")
+local hubs = require("scripts.station.hubs")
 
 local M = {}
 
@@ -242,8 +243,9 @@ function M.find_candidates(entity, mode, radius, max_count, recent_list, opts)
   end
 
   local skip_self = (opts and opts.skip_self_config) == true
-  local add, finalize, has_candidate, candidate_count = scorer.make_collector(mode, max_count)
   local etype = entity_util.effective_type(entity)
+  local allow_virtual = (etype == "constant-combinator" or etype == "decider-combinator")
+  local add, finalize, has_candidate, candidate_count = scorer.make_collector(mode, max_count, allow_virtual)
   local surface = entity.surface
   local pos = entity.position
   local seen_direct_ents = { [entity_util.entity_key(entity)] = true }
@@ -317,6 +319,14 @@ function M.find_candidates(entity, mode, radius, max_count, recent_list, opts)
 
   -- Tier 1.5: Entities wired onto the same red/green circuit network (bounded BFS).
   extractors.extract_from_circuit_network_entities(entity, mode, add)
+
+  -- Train logistics hub network signals (e.g. Cybersyn 1/2, LTN) on constant and decider combinators.
+  if etype == "constant-combinator" or etype == "decider-combinator" then
+    local net_sigs = hubs.find_network_signals(entity)
+    for _, vname in ipairs(net_sigs) do
+      add("virtual", vname, W.DIRECT_FILTER, "station_network")
+    end
+  end
 
   -- Tier 2: Bounded area search for partial builds (distant machines stack with distance decay).
   if radius and radius > 0 then

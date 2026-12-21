@@ -3,6 +3,7 @@
 local entity_util = require("scripts.common.entity_util")
 local section_util = require("scripts.common.section_util")
 local context_search = require("scripts.search.context_search")
+local packing = require("scripts.search.packing")
 local entity_config = require("scripts.gui.entity_config")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
@@ -491,6 +492,9 @@ local function pick_constant_combinator(player, entity, sig_type, sig_name, sele
       end
     end
   elseif is_right then
+    if sig_type == "virtual" then
+      return
+    end
     local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
     local recipe = context_search.find_recipe_for_signal(entity, player.force, sig_type, sig_name, radius, false)
     if not recipe then
@@ -601,6 +605,13 @@ end
 function M.handle_pick(player, entity, etype, mapping, tags, event)
   local sig_type = tags.sig_type
   local sig_name = tags.sig_name
+  if event.alt then
+    local comp = packing.get_unlocked_complementary(sig_type, sig_name, player.force)
+    if comp then
+      sig_type = comp.type
+      sig_name = comp.name
+    end
+  end
   local selected_q = entity_util.get_player_quality(player)
   local is_left = event.button == defines.mouse_button_type.left
   local is_right = event.button == defines.mouse_button_type.right
@@ -664,6 +675,36 @@ function M.add_block_ingredients(player, entity, include_intermediates, preset_m
     end
     context_search.record_recent(storage, player.index, entry.type, entry.name)
   end
+end
+
+--- Clear or replace a non-requestable signal in a constant combinator manual section.
+---@param entity LuaEntity
+---@param sec_index integer
+---@param slot_index integer
+---@param replacement? { type: string, name: string }
+---@param clear_only? boolean
+---@return boolean
+function M.fix_non_requestable_signal(entity, sec_index, slot_index, replacement, clear_only)
+  local cb = entity.get_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+  if not (cb and cb.valid) then
+    return false
+  end
+  local sec = cb.get_section(sec_index)
+  if not (sec and sec.valid and sec.is_manual) then
+    return false
+  end
+  if clear_only or not replacement then
+    pcall(function() sec.clear_slot(slot_index) end)
+    return true
+  end
+  local cur = sec.get_slot(slot_index)
+  local cur_min = (cur and cur.min) or 0
+  local cur_max = (cur and cur.max) or nil
+  local cur_q = (cur and cur.value and entity_util.extract_filter_quality(cur.value)) or "normal"
+  local target_q = (replacement.type == "item") and cur_q or "normal"
+  pcall(function() sec.clear_slot(slot_index) end)
+  section_util.set_signal_slot(sec, slot_index, replacement.type, replacement.name, cur_min, cur_max, target_q)
+  return true
 end
 
 --- Pipette the currently hovered candidate signal into the player's cursor.

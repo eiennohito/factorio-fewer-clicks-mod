@@ -4,6 +4,8 @@
 local entity_util = require("scripts.common.entity_util")
 local value_spec = require("scripts.common.value_spec")
 local context_search = require("scripts.search.context_search")
+local scorer = require("scripts.search.scorer")
+local packing = require("scripts.search.packing")
 local reservoir_check = require("scripts.station.reservoir_check")
 local entity_config = require("scripts.gui.entity_config")
 local entity_actions = require("scripts.gui.entity_actions")
@@ -11,6 +13,7 @@ local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
 local request_expr = require("scripts.gui.request_expr")
 local request_presets = require("scripts.gui.request_presets")
+local mask_editor = require("scripts.gui.mask_editor")
 local controller = require("scripts.gui.controller")
 
 local function collect_elements(root, out)
@@ -72,14 +75,14 @@ local function safe_spawn(surface, spec)
   })
 end
 
-local function make_click_event(player_index, el, button, shift, control)
+local function make_click_event(player_index, el, button, shift, control, alt)
   return {
     name = defines.events.on_gui_click,
     tick = game.tick,
     player_index = player_index,
     element = el,
     button = button or defines.mouse_button_type.left,
-    alt = false,
+    alt = alt == true,
     control = control == true,
     shift = shift == true,
   }
@@ -596,6 +599,162 @@ local function run_synthetic_suite(stats)
   end
   if prototypes.item["iron-gear-wheel"] then
     context_search.find_recipe_for_signal(comb or req_chest, "player", "item", "iron-gear-wheel", 24, true)
+    assert(packing.is_conversion_recipe("iron-gear-wheel") == false, "iron-gear-wheel must not be classified as conversion recipe")
+  end
+
+  -- Nullius packing/compression graph checks (runs when Nullius is active).
+  if prototypes.item["nullius-iron-ingot"] and prototypes.item["nullius-box-iron-ingot"] then
+    assert(packing.is_conversion_recipe("nullius-box-iron-ingot") == true, "nullius-box-iron-ingot should be a conversion recipe")
+    assert(packing.is_conversion_recipe("nullius-unbox-iron-ingot") == true, "nullius-unbox-iron-ingot should be a conversion recipe")
+    local comps = packing.get_complementary("item", "nullius-iron-ingot")
+    local found_box = false
+    if comps then
+      for _, c in ipairs(comps) do
+        if c.type == "item" and c.name == "nullius-box-iron-ingot" then
+          found_box = true
+          break
+        end
+      end
+    end
+    assert(found_box, "Expected nullius-box-iron-ingot as complementary form of nullius-iron-ingot")
+    local rev = packing.get_complementary("item", "nullius-box-iron-ingot")
+    local found_unbox = false
+    if rev then
+      for _, c in ipairs(rev) do
+        if c.type == "item" and c.name == "nullius-iron-ingot" then
+          found_unbox = true
+          break
+        end
+      end
+    end
+    assert(found_unbox, "Expected nullius-iron-ingot as complementary form of nullius-box-iron-ingot")
+    local ingot_rec = context_search.find_recipe_for_item(req_chest, "player", "nullius-iron-ingot", 0)
+    assert(not (ingot_rec and ingot_rec.name == "nullius-unbox-iron-ingot"),
+      "find_recipe_for_item(nullius-iron-ingot) must not return unboxing recipe")
+    -- Complementary forms must NOT pollute find_candidates on an isolated entity.
+    local iso_comb = add({ name = "constant-combinator", position = { 24, 24 } })
+    if iso_comb and iso_comb.valid then
+      local iso_cb = iso_comb.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+      local iso_sec = iso_cb and iso_cb.get_section(1)
+      if iso_sec then
+        iso_sec.set_slot(1, { value = { type = "item", name = "nullius-iron-ingot", quality = "normal", comparator = "=" }, min = -10 })
+        local cands = context_search.find_candidates(iso_comb, "both", 0, 16, nil)
+        for _, c in ipairs(cands) do
+          assert(not (c.type == "item" and c.name == "nullius-box-iron-ingot"),
+            "Complementary nullius-box-iron-ingot must NOT be auto-injected into candidate grid")
+        end
+        -- Interactive Alt+Click, corner badge overlay, and Alt+Q pipette check.
+        local p = game.players[1]
+        if p and p.valid then
+          local unlocked_comp = packing.get_unlocked_complementary("item", "nullius-iron-ingot", p.force)
+          if unlocked_comp then
+            open_entity_gui(p, iso_comb)
+            local _, elems = find_panel_elements(p)
+            local ingot_btn = nil
+            for _, el in ipairs(elems) do
+              if el.valid and el.tags and el.tags.action == "pick"
+                and el.tags.sig_type == "item" and el.tags.sig_name == "nullius-iron-ingot"
+              then
+                ingot_btn = el
+                break
+              end
+            end
+            assert(ingot_btn ~= nil, "Expected nullius-iron-ingot button on isolated combinator")
+            assert(#ingot_btn.children >= 1, "Expected corner overlay badge child on nullius-iron-ingot button")
+
+            -- Hover + Alt+Q should pipette the complementary form.
+            controller.on_gui_hover({
+              name = defines.events.on_gui_hover,
+              tick = game.tick,
+              player_index = p.index,
+              element = ingot_btn,
+            })
+            pcall(function() p.clear_cursor() end)
+            controller.on_pipette_alt({
+              name = 0 --[[@as defines.events]],
+              input_name = "fewer-clicks-pipette-alt",
+              tick = game.tick,
+              player_index = p.index,
+              cursor_position = { 0, 0 },
+              cursor_display_location = { 0, 0 },
+              in_gui = true,
+            })
+            local got_name = (p.cursor_stack and p.cursor_stack.valid_for_read and p.cursor_stack.name)
+              or (p.cursor_ghost and p.cursor_ghost.name and p.cursor_ghost.name.name)
+              or (p.cursor_ghost and p.cursor_ghost.name)
+            pcall(function() p.clear_cursor() end)
+            assert(got_name == unlocked_comp.name,
+              "Alt+Q expected to pipette " .. unlocked_comp.name .. ", got " .. tostring(got_name))
+
+            -- Alt+LMB should set the complementary signal in the combinator.
+            controller.on_gui_click(make_click_event(p.index, ingot_btn, defines.mouse_button_type.left, false, false, true))
+            local found_comp_slot = false
+            for _, flt in ipairs(iso_sec.filters or {}) do
+              if flt.value and (flt.value.type or "item") == unlocked_comp.type and flt.value.name == unlocked_comp.name then
+                found_comp_slot = true
+                break
+              end
+            end
+            assert(found_comp_slot, "Alt+LMB did not add complementary signal " .. unlocked_comp.name .. " to combinator")
+            close_entity_gui(p, iso_comb)
+          end
+        end
+        iso_sec.clear_slot(1)
+      end
+    end
+  end
+  if prototypes.fluid["nullius-nitrogen"] and prototypes.fluid["nullius-compressed-nitrogen"] then
+    local fcomps = packing.get_complementary("fluid", "nullius-nitrogen")
+    local found_comp = false
+    if fcomps then
+      for _, c in ipairs(fcomps) do
+        if c.type == "fluid" and c.name == "nullius-compressed-nitrogen" then
+          found_comp = true
+          break
+        end
+      end
+    end
+    assert(found_comp, "Expected nullius-compressed-nitrogen as complementary form of nullius-nitrogen")
+  end
+
+  -- Non-requestable constant combinator signal detection, crafter exemption, and 1-click fix.
+  local nr_comb = add({ name = "constant-combinator", position = { -8, -4 } })
+  if nr_comb and nr_comb.valid and prototypes.recipe["iron-gear-wheel"] and prototypes.item["iron-gear-wheel"] then
+    local cb_nr = nr_comb.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+    local sec_nr = cb_nr and cb_nr.get_section(1)
+    if sec_nr then
+      -- Negative recipe signal must be flagged with item replacement.
+      sec_nr.set_slot(1, { value = { type = "recipe", name = "iron-gear-wheel", quality = "normal", comparator = "=" }, min = -40 })
+      local bad = entity_config.find_non_requestable_combinator_signals(nr_comb, false)
+      assert(#bad == 1 and bad[1].type == "recipe" and bad[1].name == "iron-gear-wheel",
+        "Expected 1 non-requestable recipe signal")
+      assert(bad[1].replacement and bad[1].replacement.type == "item" and bad[1].replacement.name == "iron-gear-wheel",
+        "Expected item/iron-gear-wheel replacement for recipe/iron-gear-wheel")
+
+      -- Positive recipe signal wired to an assembling machine (not a station hub) must be exempted.
+      sec_nr.set_slot(1, { value = { type = "recipe", name = "iron-gear-wheel", quality = "normal", comparator = "=" }, min = 1 })
+      local nr_asm = add({ name = "assembling-machine-1", position = { -10, -4 } })
+      if nr_asm and nr_asm.valid then
+        wire_red(nr_comb, nr_asm)
+        local bad_exempt = entity_config.find_non_requestable_combinator_signals(nr_comb, false)
+        assert(#bad_exempt == 0, "Positive recipe signal wired to crafter should be exempted")
+        -- Still flagged if wired to a station hub.
+        local bad_station = entity_config.find_non_requestable_combinator_signals(nr_comb, true)
+        assert(#bad_station == 1, "Recipe signal on station combinator must NOT be exempted")
+      end
+
+      -- Direct fix replaces recipe/iron-gear-wheel (-40) with item/iron-gear-wheel (-40).
+      sec_nr.set_slot(1, { value = { type = "recipe", name = "iron-gear-wheel", quality = "normal", comparator = "=" }, min = -40 })
+      local fixed = entity_actions.fix_non_requestable_signal(nr_comb, bad[1].sec_index, bad[1].slot_index, bad[1].replacement, false)
+      assert(fixed == true, "fix_non_requestable_signal failed")
+      local after_flt = sec_nr.get_slot(1)
+      assert(after_flt and after_flt.value and (after_flt.value.type or "item") == "item"
+        and after_flt.value.name == "iron-gear-wheel" and after_flt.min == -40,
+        "fix_non_requestable_signal did not swap to item/iron-gear-wheel with min=-40")
+      assert(#entity_config.find_non_requestable_combinator_signals(nr_comb, false) == 0,
+        "Expected 0 warnings after fixing non-requestable signal")
+      sec_nr.clear_slot(1)
+    end
   end
 
   -- Interactive GUI verification if a player exists on the map.
@@ -764,6 +923,439 @@ local function run_synthetic_suite(stats)
       end
       if not ok_sm then
         error(err_sm)
+      end
+    end
+
+    -- Interactive non-requestable signal warning test on constant combinator.
+    if nr_comb and nr_comb.valid and prototypes.recipe["iron-gear-wheel"] and prototypes.item["iron-gear-wheel"] then
+      local cb_nr = nr_comb.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+      local sec_nr = cb_nr and cb_nr.get_section(1)
+      if sec_nr then
+        -- First open clean and verify live refresh when manually picking a non-requestable signal.
+        sec_nr.clear_slot(1)
+        open_entity_gui(player, nr_comb)
+        assert(find_first_action_el(player, "fix_non_requestable") == nil,
+          "Expected no warning before adding non-requestable signal")
+        sec_nr.set_slot(1, { value = { type = "recipe", name = "iron-gear-wheel", quality = "normal", comparator = "=" }, min = -40 })
+        controller.on_entity_logistic_slot_changed({
+          name = defines.events.on_entity_logistic_slot_changed,
+          tick = game.tick,
+          entity = nr_comb,
+          section = sec_nr,
+          slot_index = 1,
+        })
+        local panel = find_panel_elements(player)
+        assert(panel ~= nil and panel.valid, "Expected panel for constant combinator with non-requestable signal")
+        local found_warn_frame = false
+        for _, child in ipairs(panel.children) do
+          if child.valid and child.style and child.style.name == "fewer_clicks_warning_slot_frame" then
+            found_warn_frame = true
+            break
+          end
+        end
+        assert(found_warn_frame, "Expected candidate grid to use fewer_clicks_warning_slot_frame")
+        local fix_btn = find_first_action_el(player, "fix_non_requestable")
+        assert(fix_btn ~= nil, "Expected fix_non_requestable button on panel")
+        controller.on_gui_click(make_click_event(player.index, fix_btn, defines.mouse_button_type.left, false, false))
+        local fixed_flt = sec_nr.get_slot(1)
+        assert(fixed_flt and fixed_flt.value and (fixed_flt.value.type or "item") == "item"
+          and fixed_flt.value.name == "iron-gear-wheel" and fixed_flt.min == -40,
+          "Clicking fix_non_requestable button did not replace recipe signal with item signal")
+        assert(find_first_action_el(player, "fix_non_requestable") == nil,
+          "Expected warning button to disappear after fix")
+        sec_nr.clear_slot(1)
+        close_entity_gui(player, nr_comb)
+      end
+    end
+
+    -- Interactive 32-bit Train Network Mask Editor test on constant combinator.
+    if nr_comb and nr_comb.valid and prototypes.virtual_signal and prototypes.virtual_signal["signal-A"] then
+      local cb_m = nr_comb.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+      local sec_m = cb_m and cb_m.get_section(1)
+      if sec_m then
+        local function find_by_name(root, name)
+          if not (root and root.valid) then return nil end
+          if root.name == name then return root end
+          for _, ch in ipairs(root.children) do
+            local hit = find_by_name(ch, name)
+            if hit then return hit end
+          end
+          return nil
+        end
+
+        local function has_grid_badge(btn)
+          for _, ch in ipairs(btn.children) do
+            for _, gch in ipairs(ch.children) do
+              if gch.valid and gch.type == "sprite" and gch.sprite == "utility/grid_view" then
+                return true
+              end
+            end
+          end
+          return false
+        end
+
+        sec_m.clear_slot(1)
+        sec_m.set_slot(1, { value = { type = "virtual", name = "signal-A", quality = "normal", comparator = "=" }, min = 5 })
+
+        -- Candidate search: present on constant combinator, excluded on non-combinators.
+        local comb_cands = context_search.find_candidates(nr_comb, "both", 12, 16)
+        local found_virt_comb = false
+        for _, c in ipairs(comb_cands) do
+          if c.type == "virtual" and c.name == "signal-A" then
+            found_virt_comb = true
+            break
+          end
+        end
+        assert(found_virt_comb, "Expected virtual/signal-A in constant combinator candidates")
+
+        if ins_wired and ins_wired.valid then
+          local ins_cands = context_search.find_candidates(ins_wired, "item", 12, 16)
+          for _, c in ipairs(ins_cands) do
+            assert(c.type ~= "virtual", "Virtual signal must not appear on inserter candidates")
+          end
+        end
+
+        open_entity_gui(player, nr_comb)
+        local _, panel_els = find_panel_elements(player)
+        local virt_btn = nil
+        for _, el in ipairs(panel_els) do
+          if el.valid and el.tags and el.tags.action == "pick" and el.tags.sig_type == "virtual" and el.tags.sig_name == "signal-A" then
+            virt_btn = el
+            break
+          end
+        end
+        assert(virt_btn ~= nil, "Expected virtual signal-A pick button on constant combinator panel")
+        assert(virt_btn.sprite == "virtual-signal/signal-A",
+          "Expected sprite 'virtual-signal/signal-A', got " .. tostring(virt_btn.sprite))
+        assert(has_grid_badge(virt_btn), "Expected utility/grid_view corner badge on virtual signal button")
+
+        -- Alt+LMB opens mask editor while keeping fewer_clicks_panel open.
+        controller.on_gui_click(make_click_event(player.index, virt_btn, defines.mouse_button_type.left, false, false, true))
+        local mwin = player.gui.screen[mask_editor.WINDOW_NAME]
+        assert(mwin ~= nil and mwin.valid, "Expected mask editor window after Alt+LMB")
+        assert(find_panel_elements(player) ~= nil, "Expected fewer_clicks_panel to stay open alongside mask editor")
+
+        -- Toggle bit 4 (8): 5 | 8 = 13.
+        local b4 = find_by_name(mwin, "bit_4")
+        assert(b4 ~= nil, "Expected bit_4 button")
+        controller.on_gui_click(make_click_event(player.index, b4, defines.mouse_button_type.left, false, false, false))
+        assert(mask_editor.read_signal_value(nr_comb, "signal-A") == 13, "Expected value 13 after toggling bit 4")
+
+        -- Toggle bit 32 (sign bit): 13 | 0x80000000 = -2147483635.
+        local b32 = find_by_name(mwin, "bit_32")
+        assert(b32 ~= nil, "Expected bit_32 button")
+        controller.on_gui_click(make_click_event(player.index, b32, defines.mouse_button_type.left, false, false, false))
+        assert(mask_editor.read_signal_value(nr_comb, "signal-A") == -2147483635, "Expected value -2147483635 after toggling bit 32")
+
+        -- Shift+LMB bit 2 solos bit 2 -> value 2.
+        local b2 = find_by_name(mwin, "bit_2")
+        assert(b2 ~= nil, "Expected bit_2 button")
+        controller.on_gui_click(make_click_event(player.index, b2, defines.mouse_button_type.left, true, false, false))
+        assert(mask_editor.read_signal_value(nr_comb, "signal-A") == 2, "Expected value 2 after Shift+LMB solo bit 2")
+
+        -- All (-1) -> -1, Invert -> 0.
+        local all_els = {}
+        collect_elements(mwin, all_els)
+        local btn_all, btn_inv = nil, nil
+        for _, el in ipairs(all_els) do
+          if el.tags.action == "mask_set_const" and el.tags.value == -1 then btn_all = el end
+          if el.tags.action == "mask_invert" then btn_inv = el end
+        end
+        assert(btn_all ~= nil and btn_inv ~= nil, "Expected All and Invert buttons in mask editor")
+        controller.on_gui_click(make_click_event(player.index, btn_all, defines.mouse_button_type.left, false, false, false))
+        assert(mask_editor.read_signal_value(nr_comb, "signal-A") == -1, "Expected value -1 after All")
+        controller.on_gui_click(make_click_event(player.index, btn_inv, defines.mouse_button_type.left, false, false, false))
+        assert(mask_editor.read_signal_value(nr_comb, "signal-A") == 0, "Expected value 0 after Invert")
+
+        -- Hex confirm: 0x00000015 -> 21.
+        local hex_tf = find_by_name(mwin, "fewer_clicks_mask_hex")
+        assert(hex_tf ~= nil, "Expected hex textfield in mask editor")
+        hex_tf.text = "0x00000015"
+        controller.on_gui_confirmed({
+          name = defines.events.on_gui_confirmed,
+          tick = game.tick,
+          player_index = player.index,
+          element = hex_tf,
+          alt = false,
+          control = false,
+          shift = false,
+        })
+        assert(mask_editor.read_signal_value(nr_comb, "signal-A") == 21, "Expected value 21 after hex 0x00000015")
+
+        -- Dec confirm: -1 -> -1.
+        local dec_tf = find_by_name(mwin, "fewer_clicks_mask_dec")
+        assert(dec_tf ~= nil, "Expected dec textfield in mask editor")
+        dec_tf.text = "-1"
+        controller.on_gui_confirmed({
+          name = defines.events.on_gui_confirmed,
+          tick = game.tick,
+          player_index = player.index,
+          element = dec_tf,
+          alt = false,
+          control = false,
+          shift = false,
+        })
+        assert(mask_editor.read_signal_value(nr_comb, "signal-A") == -1, "Expected value -1 after dec -1")
+
+        -- Saved masks & comments: save 1 via comment confirm, save 4 via Save button,
+        -- test LMB/Shift+LMB/Shift+RMB apply/OR/remove, then delete via button and Ctrl+RMB.
+        local fidx = player.force.index
+        local prev_force_masks = storage.mask_presets and storage.mask_presets[fidx] and storage.mask_presets[fidx]["signal-A"]
+        local ok_mp, err_mp = pcall(function()
+          if storage.mask_presets and storage.mask_presets[fidx] then
+            storage.mask_presets[fidx]["signal-A"] = nil
+          end
+          -- Set mask to 1 and confirm comment textfield ("Main rail").
+          dec_tf.text = "1"
+          controller.on_gui_confirmed({
+            name = defines.events.on_gui_confirmed,
+            tick = game.tick,
+            player_index = player.index,
+            element = dec_tf,
+            alt = false,
+            control = false,
+            shift = false,
+          })
+          local comment_tf = find_by_name(mwin, "fewer_clicks_mask_comment")
+          assert(comment_tf ~= nil, "Expected comment textfield in mask editor")
+          comment_tf.text = "Main rail"
+          controller.on_gui_confirmed({
+            name = defines.events.on_gui_confirmed,
+            tick = game.tick,
+            player_index = player.index,
+            element = comment_tf,
+            alt = false,
+            control = false,
+            shift = false,
+          })
+
+          -- Set mask to 4 and save via Save button ("Fluids").
+          dec_tf.text = "4"
+          controller.on_gui_confirmed({
+            name = defines.events.on_gui_confirmed,
+            tick = game.tick,
+            player_index = player.index,
+            element = dec_tf,
+            alt = false,
+            control = false,
+            shift = false,
+          })
+          comment_tf.text = "Fluids"
+          local cur_els = {}
+          collect_elements(mwin, cur_els)
+          local save_btn = nil
+          for _, el in ipairs(cur_els) do
+            if el.valid and el.tags.action == "mask_save_preset" then
+              save_btn = el
+              break
+            end
+          end
+          assert(save_btn ~= nil, "Expected mask_save_preset button")
+          controller.on_gui_click(make_click_event(player.index, save_btn, defines.mouse_button_type.left, false, false, false))
+
+          assert(mask_editor.describe_mask(fidx, "signal-A", 5) == "1: Main rail, 3: Fluids",
+            "Expected combined single-bit description for mask 5")
+
+          local function find_mask_action(action, mask_val)
+            local els = {}
+            collect_elements(mwin, els)
+            for _, el in ipairs(els) do
+              if el.valid and el.tags.action == action and el.tags.mask == mask_val then
+                return el
+              end
+            end
+            return nil
+          end
+
+          -- LMB apply 1 -> 1.
+          local apply1 = find_mask_action("mask_apply_preset", 1)
+          assert(apply1 ~= nil, "Expected saved mask button for 1")
+          controller.on_gui_click(make_click_event(player.index, apply1, defines.mouse_button_type.left, false, false, false))
+          assert(mask_editor.read_signal_value(nr_comb, "signal-A") == 1, "LMB apply preset 1 failed")
+
+          -- Shift+LMB OR 4 -> 5.
+          local apply4 = find_mask_action("mask_apply_preset", 4)
+          assert(apply4 ~= nil, "Expected saved mask button for 4")
+          controller.on_gui_click(make_click_event(player.index, apply4, defines.mouse_button_type.left, true, false, false))
+          assert(mask_editor.read_signal_value(nr_comb, "signal-A") == 5, "Shift+LMB OR preset 4 failed")
+
+          -- Shift+RMB remove 1 -> 4.
+          local apply1_b = find_mask_action("mask_apply_preset", 1)
+          assert(apply1_b ~= nil, "Expected saved mask button for 1 before remove")
+          controller.on_gui_click(make_click_event(player.index, apply1_b, defines.mouse_button_type.right, true, false, false))
+          assert(mask_editor.read_signal_value(nr_comb, "signal-A") == 4, "Shift+RMB remove preset 1 failed")
+
+          -- Delete 4 via trash button, delete 1 via Ctrl+RMB on apply button.
+          local del4 = find_mask_action("mask_delete_preset", 4)
+          assert(del4 ~= nil, "Expected mask_delete_preset button for 4")
+          controller.on_gui_click(make_click_event(player.index, del4, defines.mouse_button_type.left, false, false, false))
+          assert(#mask_editor.get_saved_masks(fidx, "signal-A") == 1, "Expected 1 saved mask after deleting 4")
+
+          local apply1_del = find_mask_action("mask_apply_preset", 1)
+          assert(apply1_del ~= nil, "Expected saved mask button for 1 before Ctrl+RMB delete")
+          controller.on_gui_click(make_click_event(player.index, apply1_del, defines.mouse_button_type.right, false, true, false))
+          assert(#mask_editor.get_saved_masks(fidx, "signal-A") == 0, "Expected 0 saved masks after Ctrl+RMB delete of 1")
+        end)
+        if storage.mask_presets and storage.mask_presets[fidx] then
+          storage.mask_presets[fidx]["signal-A"] = prev_force_masks
+        end
+        if not ok_mp then
+          error(err_mp)
+        end
+
+        -- Closing entity GUI must destroy mask editor.
+        close_entity_gui(player, nr_comb)
+        assert(not mask_editor.is_open(player), "Expected mask editor to close when entity GUI closes")
+        sec_m.clear_slot(1)
+      end
+    end
+
+    -- Interactive 32-bit Train Network Mask Editor test on decider combinator (2.1 constant outputs).
+    if decider and decider.valid and prototypes.virtual_signal and prototypes.virtual_signal["signal-A"] then
+      local cb_d = decider.get_or_create_control_behavior() --[[@as LuaDeciderCombinatorControlBehavior?]]
+      if cb_d and cb_d.valid then
+        local function find_by_name_d(root, name)
+          if not (root and root.valid) then return nil end
+          if root.name == name then return root end
+          for _, ch in ipairs(root.children) do
+            local hit = find_by_name_d(ch, name)
+            if hit then return hit end
+          end
+          return nil
+        end
+
+        local function has_grid_badge_d(btn)
+          for _, ch in ipairs(btn.children) do
+            for _, gch in ipairs(ch.children) do
+              if gch.valid and gch.type == "sprite" and gch.sprite == "utility/grid_view" then
+                return true
+              end
+            end
+          end
+          return false
+        end
+
+        local prev_params = cb_d.parameters
+        local ok_d, err_d = pcall(function()
+          cb_d.parameters = {
+            conditions = {},
+            outputs = {
+              { signal = { type = "virtual", name = "signal-A" }, copy_count_from_input = false, constant = 5 },
+            },
+            else_outputs = {},
+          }
+
+          -- Candidate search: present on decider combinator, excluded on arithmetic combinator and inserter.
+          local dec_cands = context_search.find_candidates(decider, "both", 12, 16)
+          local found_virt_dec = false
+          for _, c in ipairs(dec_cands) do
+            if c.type == "virtual" and c.name == "signal-A" then
+              found_virt_dec = true
+              break
+            end
+          end
+          assert(found_virt_dec, "Expected virtual/signal-A in decider combinator candidates")
+
+          if arith and arith.valid then
+            local arith_cands = context_search.find_candidates(arith, "both", 12, 16)
+            for _, c in ipairs(arith_cands) do
+              assert(c.type ~= "virtual", "Virtual signal must not appear on arithmetic combinator candidates")
+            end
+          end
+          if ins_wired and ins_wired.valid then
+            local ins_cands = context_search.find_candidates(ins_wired, "item", 12, 16)
+            for _, c in ipairs(ins_cands) do
+              assert(c.type ~= "virtual", "Virtual signal must not appear on inserter candidates")
+            end
+          end
+
+          open_entity_gui(player, decider)
+          local _, dec_panel_els = find_panel_elements(player)
+          local d_virt_btn = nil
+          for _, el in ipairs(dec_panel_els) do
+            if el.valid and el.tags and el.tags.action == "pick" and el.tags.sig_type == "virtual" and el.tags.sig_name == "signal-A" then
+              d_virt_btn = el
+              break
+            end
+          end
+          assert(d_virt_btn ~= nil, "Expected virtual signal-A pick button on decider combinator panel")
+          assert(d_virt_btn.sprite == "virtual-signal/signal-A",
+            "Expected decider sprite 'virtual-signal/signal-A', got " .. tostring(d_virt_btn.sprite))
+          assert(d_virt_btn.number == 5, "Expected decider virtual button number == 5, got " .. tostring(d_virt_btn.number))
+          assert(has_grid_badge_d(d_virt_btn), "Expected utility/grid_view badge on decider virtual signal button")
+
+          -- Alt+LMB opens mask editor targeting TRUE outputs.
+          controller.on_gui_click(make_click_event(player.index, d_virt_btn, defines.mouse_button_type.left, false, false, true))
+          local dwin = player.gui.screen[mask_editor.WINDOW_NAME]
+          assert(dwin ~= nil and dwin.valid, "Expected mask editor window on decider Alt+LMB")
+          local db4 = find_by_name_d(dwin, "bit_4")
+          assert(db4 ~= nil, "Expected bit_4 button on decider mask editor")
+          controller.on_gui_click(make_click_event(player.index, db4, defines.mouse_button_type.left, false, false, false))
+          assert(mask_editor.read_signal_value(decider, "signal-A", "outputs") == 13,
+            "Expected decider output value 13 after toggling bit 4")
+          local p_out = cb_d.parameters
+          assert(p_out and p_out.outputs and p_out.outputs[1] and p_out.outputs[1].constant == 13 and p_out.outputs[1].copy_count_from_input == false,
+            "Expected cb.parameters.outputs[1] constant=13, copy_count_from_input=false")
+
+          -- All (-1) -> -1; Clear removes output.
+          local d_els = {}
+          collect_elements(dwin, d_els)
+          local d_all, d_clear = nil, nil
+          for _, el in ipairs(d_els) do
+            if el.valid and el.tags.action == "mask_set_const" and el.tags.value == -1 then d_all = el end
+            if el.valid and el.tags.action == "mask_clear" then d_clear = el end
+          end
+          assert(d_all ~= nil and d_clear ~= nil, "Expected All and Clear buttons in decider mask editor")
+          controller.on_gui_click(make_click_event(player.index, d_all, defines.mouse_button_type.left, false, false, false))
+          assert(mask_editor.read_signal_value(decider, "signal-A", "outputs") == -1,
+            "Expected decider output value -1 after All")
+          controller.on_gui_click(make_click_event(player.index, d_clear, defines.mouse_button_type.left, false, false, false))
+          local p_cleared = cb_d.parameters
+          assert(#((p_cleared and p_cleared.outputs) or {}) == 0, "Expected Clear to remove decider output")
+
+          -- Add a signal-A condition so signal-A remains a candidate with empty outputs,
+          -- then test Shift+Alt+LMB -> else_outputs creates a new else output.
+          cb_d.add_condition({ first_signal = { type = "virtual", name = "signal-A" }, comparator = ">", constant = 0 })
+          open_entity_gui(player, decider)
+          local _, dec_panel_els2 = find_panel_elements(player)
+          local d_virt_btn2 = nil
+          for _, el in ipairs(dec_panel_els2) do
+            if el.valid and el.tags and el.tags.action == "pick" and el.tags.sig_type == "virtual" and el.tags.sig_name == "signal-A" then
+              d_virt_btn2 = el
+              break
+            end
+          end
+          assert(d_virt_btn2 ~= nil, "Expected decider virtual signal-A pick button with condition")
+          controller.on_gui_click(make_click_event(player.index, d_virt_btn2, defines.mouse_button_type.left, true, false, true))
+          local dwin2 = player.gui.screen[mask_editor.WINDOW_NAME]
+          assert(dwin2 ~= nil and dwin2.valid, "Expected mask editor window on decider Shift+Alt+LMB")
+          local db1 = find_by_name_d(dwin2, "bit_1")
+          assert(db1 ~= nil, "Expected bit_1 button on decider else mask editor")
+          controller.on_gui_click(make_click_event(player.index, db1, defines.mouse_button_type.left, false, false, false))
+          assert(mask_editor.read_signal_value(decider, "signal-A", "else_outputs") == 1,
+            "Expected read_signal_value(else_outputs) == 1 after Shift+Alt+LMB + bit 1")
+          local p_else = cb_d.parameters
+          assert(p_else and p_else.else_outputs and p_else.else_outputs[1]
+            and p_else.else_outputs[1].copy_count_from_input == false
+            and (p_else.else_outputs[1].constant == nil or p_else.else_outputs[1].constant == 1),
+            "Expected cb.parameters.else_outputs[1] constant=1/nil after Shift+Alt+LMB + bit 1, got: " .. serpent.line(p_else))
+
+          local db3 = find_by_name_d(dwin2, "bit_3")
+          assert(db3 ~= nil, "Expected bit_3 button on decider else mask editor")
+          controller.on_gui_click(make_click_event(player.index, db3, defines.mouse_button_type.left, false, false, false))
+          assert(mask_editor.read_signal_value(decider, "signal-A", "else_outputs") == 5,
+            "Expected read_signal_value(else_outputs) == 5 after toggling bit 3")
+          local p_else2 = cb_d.parameters
+          assert(p_else2 and p_else2.else_outputs and p_else2.else_outputs[1] and p_else2.else_outputs[1].constant == 5,
+            "Expected cb.parameters.else_outputs[1] constant=5 after toggling bit 3, got: " .. serpent.line(p_else2))
+
+          close_entity_gui(player, decider)
+          assert(not mask_editor.is_open(player), "Expected mask editor to close when decider GUI closes")
+        end)
+        cb_d.parameters = prev_params
+        if not ok_d then
+          error(err_d)
+        end
       end
     end
 
@@ -1211,6 +1803,130 @@ local function run_unit_checks()
   end
   local j15 = entity_util.join_lines_chunked(l15)
   assert(type(j15) == "table" and j15[1] == "" and #j15 <= 20, "join_lines_chunked 15 exceeded tuple limit")
+
+  -- gui.mask_editor: pure 32-bit bitmask helpers
+  assert(mask_editor.to_u32(0) == 0, "to_u32(0)")
+  assert(mask_editor.to_u32(1) == 1, "to_u32(1)")
+  assert(mask_editor.to_u32(13) == 13, "to_u32(13)")
+  assert(mask_editor.to_u32(-1) == 4294967295, "to_u32(-1)")
+  assert(mask_editor.to_u32(-2147483648) == 2147483648, "to_u32(-2147483648)")
+  assert(mask_editor.to_u32(2147483647) == 2147483647, "to_u32(2147483647)")
+
+  assert(mask_editor.to_i32(0) == 0, "to_i32(0)")
+  assert(mask_editor.to_i32(1) == 1, "to_i32(1)")
+  assert(mask_editor.to_i32(13) == 13, "to_i32(13)")
+  assert(mask_editor.to_i32(4294967295) == -1, "to_i32(0xFFFFFFFF)")
+  assert(mask_editor.to_i32(2147483648) == -2147483648, "to_i32(0x80000000)")
+  assert(mask_editor.to_i32(2147483647) == 2147483647, "to_i32(0x7FFFFFFF)")
+
+  assert(mask_editor.format_hex(0) == "0x00000000", "format_hex(0)")
+  assert(mask_editor.format_hex(1) == "0x00000001", "format_hex(1)")
+  assert(mask_editor.format_hex(13) == "0x0000000D", "format_hex(13)")
+  assert(mask_editor.format_hex(-1) == "0xFFFFFFFF", "format_hex(-1)")
+  assert(mask_editor.format_hex(-2147483648) == "0x80000000", "format_hex(-2147483648)")
+  assert(mask_editor.format_hex(2147483647) == "0x7FFFFFFF", "format_hex(2147483647)")
+
+  assert(mask_editor.parse_hex("0") == 0, "parse_hex 0")
+  assert(mask_editor.parse_hex("0x0000000d") == 13, "parse_hex 0x...d")
+  assert(mask_editor.parse_hex("#FFFFFFFF") == -1, "parse_hex #FFFFFFFF")
+  assert(mask_editor.parse_hex("0X80000000") == -2147483648, "parse_hex 0X80000000")
+  assert(mask_editor.parse_hex("7fffffff") == 2147483647, "parse_hex 7fffffff")
+  assert(mask_editor.parse_hex("") == nil, "parse_hex empty")
+  assert(mask_editor.parse_hex("0x100000000") == nil, "parse_hex overflow")
+  assert(mask_editor.parse_hex("0xZZ") == nil, "parse_hex invalid chars")
+
+  assert(mask_editor.parse_dec("0") == 0, "parse_dec 0")
+  assert(mask_editor.parse_dec("1") == 1, "parse_dec 1")
+  assert(mask_editor.parse_dec("13") == 13, "parse_dec 13")
+  assert(mask_editor.parse_dec("-1") == -1, "parse_dec -1")
+  assert(mask_editor.parse_dec("4294967295") == -1, "parse_dec max u32")
+  assert(mask_editor.parse_dec("-2147483648") == -2147483648, "parse_dec min i32")
+  assert(mask_editor.parse_dec("2147483647") == 2147483647, "parse_dec max i32")
+  assert(mask_editor.parse_dec("-2147483649") == nil, "parse_dec underflow")
+  assert(mask_editor.parse_dec("4294967296") == nil, "parse_dec overflow")
+  assert(mask_editor.parse_dec("12.5") == nil, "parse_dec float")
+  assert(mask_editor.parse_dec("abc") == nil, "parse_dec alpha")
+
+  assert(mask_editor.format_bits_summary(0) == "none", "format_bits_summary(0)")
+  assert(mask_editor.format_bits_summary(1) == "1", "format_bits_summary(1)")
+  assert(mask_editor.format_bits_summary(13) == "1, 3-4", "format_bits_summary(13)")
+  assert(mask_editor.format_bits_summary(-1) == "all", "format_bits_summary(-1)")
+  assert(mask_editor.format_bits_summary(-2147483648) == "32", "format_bits_summary(-2147483648)")
+  assert(mask_editor.format_bits_summary(2147483647) == "1-31", "format_bits_summary(2147483647)")
+
+  -- gui.mask_editor: force-scoped per-signal saved masks & comments
+  local test_fidx = 65532
+  storage.mask_presets = storage.mask_presets or {}
+  local prev_force_presets = storage.mask_presets[test_fidx]
+  storage.mask_presets[test_fidx] = nil
+  local ok_mm, err_mm = pcall(function()
+    assert(mask_editor.save_mask(test_fidx, "signal-A", 1, "") == nil, "save_mask must reject empty comment")
+    assert(mask_editor.save_mask(test_fidx, "signal-A", 1, "   ") == nil, "save_mask must reject whitespace comment")
+    assert(mask_editor.save_mask(test_fidx, "signal-A", 1, "  Main rail  ") ~= nil, "save_mask 1 failed")
+    assert(mask_editor.save_mask(test_fidx, "signal-A", 4, "Fluids") ~= nil, "save_mask 4 failed")
+    assert(#mask_editor.get_saved_masks(test_fidx, "signal-A") == 2, "expected 2 saved masks for signal-A")
+    assert(#mask_editor.get_saved_masks(test_fidx, "signal-B") == 0, "saved masks must isolate signals")
+
+    -- Updating an existing mask updates its comment in place.
+    local updated = mask_editor.save_mask(test_fidx, "signal-A", 1, "Main")
+    assert(updated ~= nil and updated.comment == "Main", "save_mask update in place failed")
+    assert(#mask_editor.get_saved_masks(test_fidx, "signal-A") == 2, "save_mask update must not duplicate entry")
+
+    -- describe_mask: exact, single-bit composition, then exact override.
+    assert(mask_editor.describe_mask(test_fidx, "signal-A", 1) == "Main", "describe_mask exact 1 failed")
+    assert(mask_editor.describe_mask(test_fidx, "signal-A", 5) == "1: Main, 3: Fluids", "describe_mask composite 5 failed")
+    assert(mask_editor.save_mask(test_fidx, "signal-A", 5, "Main + Fluids") ~= nil, "save_mask 5 failed")
+    assert(mask_editor.describe_mask(test_fidx, "signal-A", 5) == "Main + Fluids", "describe_mask exact override 5 failed")
+
+    assert(mask_editor.delete_saved_mask(test_fidx, "signal-A", 5) == true, "delete_saved_mask 5 failed")
+    assert(mask_editor.delete_saved_mask(test_fidx, "signal-A", 5) == false, "delete_saved_mask missing should return false")
+    assert(mask_editor.describe_mask(test_fidx, "signal-A", 5) == "1: Main, 3: Fluids", "describe_mask fallback after delete failed")
+    assert(mask_editor.delete_saved_mask(test_fidx, "signal-A", 1) == true, "delete_saved_mask 1 failed")
+    assert(mask_editor.delete_saved_mask(test_fidx, "signal-A", 4) == true, "delete_saved_mask 4 failed")
+    assert(#mask_editor.get_saved_masks(test_fidx, "signal-A") == 0, "expected empty list after deleting all masks")
+  end)
+  storage.mask_presets[test_fidx] = prev_force_presets
+  if not ok_mm then
+    error(err_mm)
+  end
+
+  -- search.scorer: pairwise complementary descoring (evict second member before recent)
+  if prototypes.item["iron-plate"] and prototypes.item["copper-plate"] and prototypes.item["steel-plate"] then
+    local function mock_comp(stype, sname)
+      if stype == "item" and sname == "iron-plate" then
+        return { { type = "item", name = "copper-plate" } }
+      elseif stype == "item" and sname == "copper-plate" then
+        return { { type = "item", name = "iron-plate" } }
+      end
+      return nil
+    end
+
+    local add3, fin3 = scorer.make_collector("item", 3, false, mock_comp)
+    add3("item", "iron-plate", 700, "direct_recipe")
+    add3("item", "copper-plate", 500, "direct_recipe")
+    add3("item", "steel-plate", 10, "recent")
+    local res3 = fin3()
+    assert(#res3 == 3, "scorer complementary max_count=3 expected 3 results")
+    assert(res3[1].name == "iron-plate" and res3[2].name == "steel-plate" and res3[3].name == "copper-plate",
+      string.format("expected [iron, steel, copper], got [%s, %s, %s]", res3[1].name, res3[2].name, res3[3].name))
+    assert(res3[3].score < 1.0, "expected descored complementary score < 1.0, got " .. tostring(res3[3].score))
+
+    local add2, fin2 = scorer.make_collector("item", 2, false, mock_comp)
+    add2("item", "iron-plate", 700, "direct_recipe")
+    add2("item", "copper-plate", 500, "direct_recipe")
+    add2("item", "steel-plate", 10, "recent")
+    local res2 = fin2()
+    assert(#res2 == 2 and res2[1].name == "iron-plate" and res2[2].name == "steel-plate",
+      "expected complementary secondary to be evicted before recent when max_count=2")
+
+    local add_self, fin_self = scorer.make_collector("item", 3, false, mock_comp)
+    add_self("item", "iron-plate", 1000, "self_config")
+    add_self("item", "copper-plate", 1000, "self_config")
+    add_self("item", "steel-plate", 10, "recent")
+    local res_self = fin_self()
+    assert(#res_self == 3 and res_self[3].name == "steel-plate",
+      "expected both self_config complementary items to stay ahead of recent")
+  end
 end
 
 local function run_smoke()

@@ -1,6 +1,7 @@
 -- Recipe lookup and nearby crafting-block ingredient discovery for Fewer Clicks.
 
 local entity_util = require("scripts.common.entity_util")
+local packing = require("scripts.search.packing")
 
 local M = {}
 
@@ -190,12 +191,18 @@ function M.find_recipe_fast(nearby_recipes, force, sig_type, sig_name, require_i
   local f = resolve_force(force)
   if f and f.valid then
     local exact_force = f.recipes[sig_name]
-    if exact_force and exact_force.enabled and recipe_matches(exact_force, sig_type, sig_name, require_item_ingredients) then
+    if exact_force and exact_force.enabled
+      and not packing.is_conversion_recipe(exact_force.name)
+      and recipe_matches(exact_force, sig_type, sig_name, require_item_ingredients)
+    then
       return exact_force
     end
   end
   local exact_proto = prototypes.recipe[sig_name]
-  if exact_proto and recipe_matches(exact_proto, sig_type, sig_name, require_item_ingredients) then
+  if exact_proto
+    and not packing.is_conversion_recipe(exact_proto.name)
+    and recipe_matches(exact_proto, sig_type, sig_name, require_item_ingredients)
+  then
     return exact_proto
   end
   return nil
@@ -221,31 +228,55 @@ function M.find_recipe_for_signal(entity, force, sig_type, sig_name, radius, req
     return fast
   end
 
-  -- Priority 3: Force-enabled recipes matching main_product or products.
+  -- Priority 3: Force-enabled real crafting recipes ranked by main_product and ingredient form match.
   if f and f.valid then
     local has_recycling_cat = prototypes.recipe_category and prototypes.recipe_category["recycling"] ~= nil
-    local fallback = nil
+    local target_packed = packing.is_packed(sig_type, sig_name)
+    local best_rec = nil
+    local best_score = nil
     for _, rec in pairs(f.recipes) do
       if rec.enabled then
         local is_recycling = has_recycling_cat and rec.has_category("recycling")
         if not is_recycling
+          and not packing.is_conversion_recipe(rec.name)
           and not string.find(rec.name, "%-recycling$")
           and not string.find(rec.name, "^empty%-.*%-barrel$")
         then
           if recipe_matches(rec, sig_type, sig_name, require_item_ingredients) then
             local proto = rec.prototype
             local mp = proto and proto.main_product
-            if mp and mp.type == sig_type and mp.name == sig_name then
-              return rec
+            local score = (mp and mp.type == sig_type and mp.name == sig_name) and 1000 or 0
+            for _, ing in ipairs(rec.ingredients) do
+              if (ing.type == "item" or ing.type == "fluid") and ing.name
+                and packing.get_complementary(ing.type, ing.name) ~= nil
+              then
+                if packing.is_packed(ing.type, ing.name) == target_packed then
+                  score = score + 1
+                else
+                  score = score - 1
+                end
+              end
             end
-            if not fallback then
-              fallback = rec
+            if not best_rec or score > best_score or (score == best_score and rec.name < best_rec.name) then
+              best_rec = rec
+              best_score = score
             end
           end
         end
       end
     end
-    return fallback
+    if best_rec then
+      return best_rec
+    end
+
+    -- Priority 4: Last-resort packing recipe fallback for packed raw items/fluids with no crafting recipe.
+    local pack_rec_name = packing.get_pack_recipe_name(sig_type, sig_name)
+    if pack_rec_name then
+      local pack_rec = f.recipes[pack_rec_name]
+      if pack_rec and pack_rec.enabled and recipe_matches(pack_rec, sig_type, sig_name, require_item_ingredients) then
+        return pack_rec
+      end
+    end
   end
 
   return nil

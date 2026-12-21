@@ -2,6 +2,7 @@
 
 local entity_util = require("scripts.common.entity_util")
 local context_search = require("scripts.search.context_search")
+local packing = require("scripts.search.packing")
 local station_stacks = require("scripts.station.stacks")
 local reservoir_check = require("scripts.station.reservoir_check")
 local entity_config = require("scripts.gui.entity_config")
@@ -135,13 +136,13 @@ local function render_quality_bar(frame, unlocked_qualities, selected_q)
   end
 end
 
-local function render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius, robot_stack)
+local function render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius, robot_stack, has_warning)
   if #candidates == 0 then
     return
   end
   local deep = frame.add({
     type = "frame",
-    style = "slot_button_deep_frame",
+    style = has_warning and "fewer_clicks_warning_slot_frame" or "slot_button_deep_frame",
     direction = "vertical",
   })
   local cols = math.min(4, math.max(1, #candidates))
@@ -160,6 +161,7 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
 
   for _, cand in ipairs(candidates) do
     local sig_key = cand.type .. "/" .. cand.name
+    local sprite_path = (entity_util.RICH_TAG_BY_SIG_TYPE[cand.type] or cand.type) .. "/" .. cand.name
     local btn_style = "slot_button"
     local is_toggled = false
     local btn_number = nil
@@ -173,6 +175,10 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
       end
     elseif etype == "arithmetic-combinator" or etype == "decider-combinator" then
       is_toggled = state.active_signal_set[sig_key] == true
+      if etype == "decider-combinator" and cand.type == "virtual" and state.active_signals[sig_key] ~= nil then
+        btn_number = state.active_signals[sig_key]
+        btn_style = (btn_number < 0) and "red_slot_button" or "slot_button"
+      end
     elseif mapping.generic then
       local is_circuit = active_sig ~= nil and (active_sig_name == cand.name) and ((active_sig.type or "item") == cand.type)
       if is_circuit then
@@ -193,7 +199,7 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
     local recipe_preview = nil
     local recipe_pending = nil
     local rec = nil
-    if need_recipe_preview then
+    if need_recipe_preview and cand.type ~= "virtual" then
       rec = context_search.find_recipe_fast(
         nearby_recipes,
         player.force,
@@ -226,7 +232,7 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
     end
     local btn = tbl.add({
       type = "sprite-button",
-      sprite = sig_key,
+      sprite = sprite_path,
       style = btn_style,
       number = btn_number,
       raise_hover_events = true,
@@ -235,6 +241,47 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
     })
     if is_toggled then
       btn.toggled = true
+    end
+    local comp = packing.get_unlocked_complementary(cand.type, cand.name, player.force)
+    if comp then
+      local comp_sprite = comp.type .. "/" .. comp.name
+      if helpers.is_valid_sprite_path(comp_sprite) then
+        local overlay = btn.add({
+          type = "flow",
+          direction = "horizontal",
+          ignored_by_interaction = true,
+        })
+        overlay.style.size = 38
+        overlay.style.padding = 2
+        overlay.style.horizontal_align = "left"
+        overlay.style.vertical_align = "top"
+        local badge = overlay.add({
+          type = "sprite",
+          sprite = comp_sprite,
+          resize_to_sprite = false,
+          ignored_by_interaction = true,
+        })
+        badge.style.size = 14
+        badge.style.stretch_image_to_widget_size = true
+      end
+    elseif (etype == "constant-combinator" or etype == "decider-combinator") and cand.type == "virtual" then
+      local overlay = btn.add({
+        type = "flow",
+        direction = "horizontal",
+        ignored_by_interaction = true,
+      })
+      overlay.style.size = 38
+      overlay.style.padding = 2
+      overlay.style.horizontal_align = "left"
+      overlay.style.vertical_align = "top"
+      local badge = overlay.add({
+        type = "sprite",
+        sprite = "utility/grid_view",
+        resize_to_sprite = false,
+        ignored_by_interaction = true,
+      })
+      badge.style.size = 12
+      badge.style.stretch_image_to_widget_size = true
     end
   end
 end
@@ -266,6 +313,62 @@ local function render_preset_chips(frame, player_index, bucket)
       { mod = "fewer-clicks", action = "req_preset_select", bucket = bucket, index = i },
       p.active == true
     )
+  end
+end
+
+local function render_non_requestable_warning(frame, bad_signals)
+  if not (bad_signals and #bad_signals > 0) then
+    return
+  end
+  local w_flow = frame.add({ type = "flow", direction = "vertical" })
+  w_flow.style.top_margin = 4
+  local hdr = w_flow.add({
+    type = "label",
+    style = "bold_red_label",
+    caption = { "fewer-clicks.warning-non-requestable-header", tostring(#bad_signals) },
+  })
+  hdr.style.bottom_margin = 2
+
+  local deep = w_flow.add({
+    type = "frame",
+    style = "fewer_clicks_warning_slot_frame",
+    direction = "vertical",
+  })
+  local cols = math.min(4, math.max(1, #bad_signals))
+  local tbl = deep.add({
+    type = "table",
+    column_count = cols,
+    style = "slot_table",
+  })
+  for _, sig in ipairs(bad_signals) do
+    local sp = sig.type .. "/" .. sig.name
+    local proto = entity_util.get_signal_proto(sig.type, sig.name)
+    local label = proto and proto.localised_name or sig.name
+    local icon = entity_util.make_signal_richtext(sig.type, sig.name, sig.quality)
+    local tip
+    if sig.replacement then
+      local rproto = entity_util.get_signal_proto(sig.replacement.type, sig.replacement.name)
+      local rlabel = rproto and rproto.localised_name or sig.replacement.name
+      local ricon = entity_util.make_signal_richtext(sig.replacement.type, sig.replacement.name, sig.quality)
+      tip = { "fewer-clicks.tooltip-non-requestable-swap", icon, label, sig.type, ricon, rlabel }
+    else
+      tip = { "fewer-clicks.tooltip-non-requestable-clear", icon, label, sig.type }
+    end
+    tbl.add({
+      type = "sprite-button",
+      sprite = sp,
+      style = "red_slot_button",
+      number = sig.display_val,
+      tooltip = tip,
+      tags = {
+        mod = "fewer-clicks",
+        action = "fix_non_requestable",
+        sec_index = sig.sec_index,
+        slot_index = sig.slot_index,
+        rep_type = sig.replacement and sig.replacement.type or nil,
+        rep_name = sig.replacement and sig.replacement.name or nil,
+      },
+    })
   end
 end
 
@@ -476,12 +579,15 @@ function M.render(player, entity)
   local reservoir_prob = nil
   local has_station = false
   local station_sig = nil
+  local bad_signals = {}
   if etype == "constant-combinator" then
     net_ing, all_ing = context_search.find_nearby_block_ingredients(entity, radius)
     station_summary, reservoir_prob, station_sig = M.compute_station_panel_state(player, entity)
     has_station = (station_summary ~= nil or reservoir_prob ~= nil)
+    bad_signals = entity_config.find_non_requestable_combinator_signals(entity, has_station)
   end
 
+  local has_bad_signals = (#bad_signals > 0)
   local can_cond_ui = entity_config.supports_condition_ui(etype, mapping)
   local show_condition_bar = can_cond_ui and state.is_connected == true
   local show_request_bar = (mapping.has_requests == true)
@@ -500,6 +606,7 @@ function M.render(player, entity)
     and not (all_ing and #all_ing > 0)
     and not station_summary
     and not reservoir_prob
+    and not has_bad_signals
   then
     return { rendered = false, has_station = has_station, station_sig = station_sig }
   end
@@ -517,9 +624,10 @@ function M.render(player, entity)
   })
 
   render_quality_bar(frame, unlocked_qualities, selected_q)
-  render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius, robot_stack)
+  render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius, robot_stack, has_bad_signals)
 
   if show_combinator_bar then
+    render_non_requestable_warning(frame, bad_signals)
     render_combinator_controls(frame, player, entity, net_ing, all_ing, selected_q, robot_stack)
     render_station_section(frame, station_summary, reservoir_prob)
   end

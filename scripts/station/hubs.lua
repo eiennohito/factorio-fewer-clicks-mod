@@ -362,4 +362,89 @@ function M.find_inventory_connectors(combinator)
   return inv_connectors, found_known_hub
 end
 
+local EXCLUDED_VIRTUAL_SIGNALS = {
+  ["signal-each"] = true,
+  ["signal-anything"] = true,
+  ["signal-everything"] = true,
+}
+
+local DECIDER_WIRE_INFOS = {
+  { id = defines.wire_connector_id.combinator_output_red, color = "red" },
+  { id = defines.wire_connector_id.combinator_output_green, color = "green" },
+  { id = defines.wire_connector_id.combinator_input_red, color = "red" },
+  { id = defines.wire_connector_id.combinator_input_green, color = "green" },
+}
+
+--- Return deduplicated virtual network signal names configured on train hubs wired to `combinator`.
+---@param combinator LuaEntity
+---@return string[]
+function M.find_network_signals(combinator)
+  local results = {}
+  local seen = {}
+
+  local function push_sig(name)
+    if type(name) ~= "string" or name == "" or EXCLUDED_VIRTUAL_SIGNALS[name] or seen[name] then
+      return
+    end
+    if prototypes.virtual_signal and prototypes.virtual_signal[name] then
+      seen[name] = true
+      results[#results + 1] = name
+    end
+  end
+
+  local etype = entity_util.effective_type(combinator)
+  local wire_infos = (etype == "decider-combinator" or etype == "arithmetic-combinator")
+    and DECIDER_WIRE_INFOS
+    or wire_util.COMBINATOR_WIRE_INFOS
+
+  local seen_hub_color = {}
+  for _, winfo in ipairs(wire_infos) do
+    local ok, start_conn = pcall(function()
+      return combinator.get_wire_connector(winfo.id, false)
+    end)
+    if ok and start_conn and start_conn.valid then
+      local nodes = wire_util.walk_network(start_conn, MAX_BFS_NODES) --[[@as LuaWireConnector[] ]]
+      for _, node in ipairs(nodes) do
+        local owner = node.owner
+        if owner and owner.valid and owner ~= combinator then
+          local okey = tostring(entity_util.entity_key(owner)) .. ":" .. winfo.color
+          if not seen_hub_color[okey] then
+            local oname = entity_util.effective_name(owner)
+            if oname == "cybersyn2-combinator" then
+              seen_hub_color[okey] = true
+              local _, tags = M.read_cs2_thing(owner)
+              local mode = tags.mode or "station"
+              if mode == "station" then
+                push_sig(tags.order_primary_network or "signal-A")
+                push_sig(tags.network or "signal-A")
+              elseif mode == "inventory" then
+                if winfo.color == "red" then
+                  push_sig(tags.order_primary_network or "signal-A")
+                else
+                  push_sig(tags.order_secondary_network or "signal-A")
+                end
+              end
+            elseif oname == "cybersyn-combinator" then
+              seen_hub_color[okey] = true
+              local ok_cb, cb = pcall(function() return owner.get_control_behavior() end)
+              local params = (ok_cb and cb and cb.valid) and cb.parameters or nil
+              local fs = params and params.first_signal or nil
+              if fs and fs.type == "virtual" and fs.name then
+                push_sig(fs.name)
+              else
+                push_sig("signal-A")
+              end
+            elseif oname == "logistic-train-stop-input" then
+              seen_hub_color[okey] = true
+              push_sig("ltn-network-id")
+            end
+          end
+        end
+      end
+    end
+  end
+
+  return results
+end
+
 return M

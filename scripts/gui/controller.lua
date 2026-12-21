@@ -3,6 +3,7 @@
 local entity_util = require("scripts.common.entity_util")
 local value_spec = require("scripts.common.value_spec")
 local context_search = require("scripts.search.context_search")
+local packing = require("scripts.search.packing")
 local entity_config = require("scripts.gui.entity_config")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
@@ -10,6 +11,7 @@ local request_presets = require("scripts.gui.request_presets")
 local entity_actions = require("scripts.gui.entity_actions")
 local tooltips = require("scripts.gui.tooltips")
 local renderer = require("scripts.gui.renderer")
+local mask_editor = require("scripts.gui.mask_editor")
 
 local M = {}
 
@@ -140,16 +142,42 @@ end
 ---@param event EventData.on_entity_logistic_slot_changed
 function M.on_entity_logistic_slot_changed(event)
   local entity = event.entity
-  local tracked = storage.open_station_combinators
-  if not (entity and entity.valid and tracked and next(tracked) ~= nil) then
+  if not (entity and entity.valid) then
     return
   end
-  for pidx, entry in pairs(tracked) do
-    if entry.entity == entity then
-      local player = game.get_player(pidx)
-      if player and player.valid then
-        if not refresh_station_combinator_entry(player, entity, tracked, pidx, entry) then
-          M.sync_tick_handler()
+  local refreshed = {}
+  local mask_state = storage.open_mask_editor
+  if mask_state and next(mask_state) ~= nil then
+    for pidx, mstate in pairs(mask_state) do
+      if mstate.entity == entity then
+        local player = game.get_player(pidx)
+        if player and player.valid then
+          mask_editor.refresh(player)
+        end
+      end
+    end
+  end
+  local opened = storage.open_gui_entity
+  if opened and next(opened) ~= nil and entity_util.effective_type(entity) == "constant-combinator" then
+    for pidx, ent in pairs(opened) do
+      if ent == entity then
+        local player = game.get_player(pidx)
+        if player and player.valid then
+          refreshed[pidx] = true
+          render_and_sync(player, entity)
+        end
+      end
+    end
+  end
+  local tracked = storage.open_station_combinators
+  if tracked and next(tracked) ~= nil then
+    for pidx, entry in pairs(tracked) do
+      if not refreshed[pidx] and entry.entity == entity then
+        local player = game.get_player(pidx)
+        if player and player.valid then
+          if not refresh_station_combinator_entry(player, entity, tracked, pidx, entry) then
+            M.sync_tick_handler()
+          end
         end
       end
     end
@@ -285,6 +313,7 @@ function M.on_gui_opened(event)
   local entity = event.entity
   storage.open_gui_entity = storage.open_gui_entity or {}
   storage.open_cond_snapshots = storage.open_cond_snapshots or {}
+  mask_editor.close(player)
   if storage.dirty_textfields then
     storage.dirty_textfields[player.index] = nil
   end
@@ -372,6 +401,7 @@ function M.on_gui_closed(event)
   end
   clear_open_station_combinator(player.index)
   clear_open_cond_watch(player.index)
+  mask_editor.close(player)
   renderer.destroy_panel(player)
 end
 
@@ -403,6 +433,14 @@ function M.on_gui_click(event)
     return
   end
   local action = tags.action
+
+  if mask_editor.handles_click_action(action) then
+    local mutated = mask_editor.on_gui_click(player, tags, event)
+    if mutated then
+      render_and_sync(player, entity)
+    end
+    return
+  end
 
   if action == "cond_preset_input" or action == "req_preset_input" then
     local dirty = storage.dirty_textfields and storage.dirty_textfields[player.index]
@@ -480,6 +518,10 @@ function M.on_gui_click(event)
   commit_dirty_textfield(player.index, false)
 
   if action == "pick" then
+    if (etype == "constant-combinator" or etype == "decider-combinator") and tags.sig_type == "virtual" and event.alt then
+      mask_editor.open(player, entity, tags.sig_name --[[@as string]], event.shift == true)
+      return
+    end
     entity_actions.handle_pick(player, entity, etype, mapping, tags, event)
     entity_actions.update_open_cond_snapshot(player, entity, etype, mapping)
   elseif action == "set_quality" then
@@ -490,6 +532,19 @@ function M.on_gui_click(event)
       or (event.shift and "a")
       or "active"
     entity_actions.add_block_ingredients(player, entity, tags.include_intermediates == true, preset_mode)
+  elseif action == "fix_non_requestable" and etype == "constant-combinator" then
+    local sec_idx = tags.sec_index --[[@as integer?]]
+    local slot_idx = tags.slot_index --[[@as integer?]]
+    if sec_idx and slot_idx then
+      if event.control and event.button == defines.mouse_button_type.right then
+        entity_actions.fix_non_requestable_signal(entity, sec_idx, slot_idx, nil, true)
+      elseif event.button == defines.mouse_button_type.left and tags.rep_type and tags.rep_name then
+        entity_actions.fix_non_requestable_signal(entity, sec_idx, slot_idx, {
+          type = tags.rep_type --[[@as string]],
+          name = tags.rep_name --[[@as string]],
+        }, false)
+      end
+    end
   end
 
   render_and_sync(player, entity)
@@ -503,6 +558,17 @@ function M.on_gui_text_changed(event)
   end
   local tags = el.tags
   if not (tags and tags.mod == "fewer-clicks") then
+    return
+  end
+  if mask_editor.handles_confirm_action(tags.action) then
+    local player = game.get_player(event.player_index)
+    if player and player.valid then
+      local mutated = mask_editor.on_gui_confirmed(player, el, tags)
+      local entity = storage.open_gui_entity and storage.open_gui_entity[event.player_index]
+      if mutated and entity and entity.valid then
+        render_and_sync(player, entity)
+      end
+    end
     return
   end
   if tags.action ~= "cond_preset_input" and tags.action ~= "req_preset_input" then
@@ -537,6 +603,17 @@ function M.on_gui_confirmed(event)
   end
   local tags = el.tags
   if not (tags and tags.mod == "fewer-clicks") then
+    return
+  end
+  if mask_editor.handles_confirm_action(tags.action) then
+    local player = game.get_player(event.player_index)
+    if player and player.valid then
+      local mutated = mask_editor.on_gui_confirmed(player, el, tags)
+      local entity = storage.open_gui_entity and storage.open_gui_entity[event.player_index]
+      if mutated and entity and entity.valid then
+        render_and_sync(player, entity)
+      end
+    end
     return
   end
   if tags.action ~= "cond_preset_input" and tags.action ~= "req_preset_input" then
@@ -622,6 +699,10 @@ function M.on_cancel_gui(event)
     if player and player.valid and entity and entity.valid then
       render_and_sync(player, entity)
     end
+  end
+  local player = game.get_player(idx)
+  if player and player.valid and mask_editor.is_open(player) then
+    mask_editor.close(player)
   end
 end
 
@@ -722,6 +803,22 @@ function M.on_pipette(event)
     return
   end
   entity_actions.pipette_hovered(player, hovered)
+end
+
+---@param event CustomInputEvent
+function M.on_pipette_alt(event)
+  local hovered = storage.hovered_signal and storage.hovered_signal[event.player_index]
+  if not (hovered and hovered.element and hovered.element.valid) then
+    return
+  end
+  local player = game.get_player(event.player_index)
+  if not (player and player.valid) then
+    return
+  end
+  local comp = packing.get_unlocked_complementary(hovered.type, hovered.name, player.force)
+  if comp then
+    entity_actions.pipette_hovered(player, { type = comp.type, name = comp.name })
+  end
 end
 
 return M

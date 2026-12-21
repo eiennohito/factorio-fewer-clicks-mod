@@ -1,5 +1,7 @@
 -- Shared logistic section and slot helpers for requester/buffer chests and constant combinators.
 
+local entity_util = require("scripts.common.entity_util")
+
 local M = {}
 
 --- Return the first active, unnamed manual logistic section on `container`, or nil.
@@ -61,7 +63,7 @@ end
 ---@param quality? string
 ---@return integer?, LogisticFilter?, integer
 function M.find_signal_slot(sec, sig_type, sig_name, quality)
-  local target_q = (sig_type == "fluid") and "normal" or (quality or "normal")
+  local target_q = entity_util.QUALITY_CAPABLE_SIG_TYPES[sig_type] and (quality or "normal") or "normal"
   local filters = sec.filters or {}
   local match_idx = nil
   local match_flt = nil
@@ -92,7 +94,7 @@ end
 ---@param existing_max? integer
 ---@param quality? string
 function M.set_signal_slot(sec, slot_idx, sig_type, sig_name, new_min, existing_max, quality)
-  local target_q = (sig_type == "fluid") and "normal" or (quality or "normal")
+  local target_q = entity_util.QUALITY_CAPABLE_SIG_TYPES[sig_type] and (quality or "normal") or "normal"
   local filter = {
     value = { type = sig_type, name = sig_name, quality = target_q, comparator = "=" },
     min = new_min,

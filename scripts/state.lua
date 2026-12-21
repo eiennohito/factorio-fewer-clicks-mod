@@ -16,6 +16,7 @@ local PLAYER_STORAGE_KEYS = {
   "open_combinator_snapshots",
   "open_station_combinators",
   "open_cond_watch",
+  "open_mask_editor",
 }
 
 local LEGACY_PLAYER_KEYS = {
@@ -29,6 +30,7 @@ function M.init()
     storage[key] = storage[key] or {}
   end
   storage.active_station_alerts = storage.active_station_alerts or {}
+  storage.mask_presets = storage.mask_presets or {}
 end
 
 --- Clear all per-player storage entries and active alerts for `player_index`.

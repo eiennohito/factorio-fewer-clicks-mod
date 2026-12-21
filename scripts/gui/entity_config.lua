@@ -349,11 +349,27 @@ function M.get_active_state(entity, etype, mapping, selected_q)
         if params.outputs then
           for _, out in ipairs(params.outputs) do
             mark_signal_set(active_signal_set, out.signal, target_q)
+            if out.signal and (out.signal.type or "item") == "virtual" and out.signal.name
+              and out.copy_count_from_input == false
+            then
+              local key = "virtual/" .. out.signal.name
+              if active_signals[key] == nil then
+                active_signals[key] = (out.constant ~= nil) and out.constant or 1
+              end
+            end
           end
         end
         if params.else_outputs then
           for _, out in ipairs(params.else_outputs) do
             mark_signal_set(active_signal_set, out.signal, target_q)
+            if out.signal and (out.signal.type or "item") == "virtual" and out.signal.name
+              and out.copy_count_from_input == false
+            then
+              local key = "virtual/" .. out.signal.name
+              if active_signals[key] == nil then
+                active_signals[key] = (out.constant ~= nil) and out.constant or 1
+              end
+            end
           end
         end
       end
@@ -465,6 +481,119 @@ function M.find_entity_first_item_filter(entity, etype)
     end
   end
   return nil, nil
+end
+
+---@param sig_type string
+---@param sig_name string
+---@return { type: string, name: string }?
+local function find_requestable_replacement(sig_type, sig_name)
+  if prototypes.item[sig_name] then
+    return { type = "item", name = sig_name }
+  end
+  if prototypes.fluid[sig_name] then
+    return { type = "fluid", name = sig_name }
+  end
+  if sig_type == "recipe" then
+    local rproto = prototypes.recipe[sig_name]
+    if rproto then
+      local mp = rproto.main_product
+      if mp and (mp.type == "item" or mp.type == "fluid") and mp.name
+        and prototypes[mp.type] and prototypes[mp.type][mp.name]
+      then
+        return { type = mp.type, name = mp.name }
+      end
+      local prods = rproto.products
+      if prods and #prods == 1 then
+        local p = prods[1]
+        if p and (p.type == "item" or p.type == "fluid") and p.name
+          and prototypes[p.type] and prototypes[p.type][p.name]
+        then
+          return { type = p.type, name = p.name }
+        end
+      end
+    end
+  elseif sig_type == "entity" then
+    local eproto = prototypes.entity[sig_name]
+    local items = eproto and eproto.items_to_place_this or nil
+    if items and items[1] and items[1].name and prototypes.item[items[1].name] then
+      return { type = "item", name = items[1].name }
+    end
+  end
+  return nil
+end
+
+---@param entity LuaEntity
+---@return boolean
+local function is_wired_to_crafter(entity)
+  local visited = {}
+  for _, cid in ipairs(wire_util.CIRCUIT_WIRE_IDS) do
+    local ok_conn, conn = pcall(function() return entity.get_wire_connector(cid, false) end)
+    if ok_conn and conn and conn.valid and (conn.connection_count or 0) > 0 then
+      local nodes = wire_util.walk_network(conn, 32, { visited = visited }) --[[@as LuaWireConnector[] ]]
+      for _, node in ipairs(nodes) do
+        local owner = node.owner
+        if owner and owner.valid and owner ~= entity then
+          local otype = entity_util.effective_type(owner)
+          if otype == "assembling-machine" or otype == "furnace" or otype == "rocket-silo" then
+            return true
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+--- Return non-item/non-fluid/non-virtual signals set in active sections of a constant combinator.
+--- Positive `recipe` signals wired to a crafting machine (and not to a train logistics hub) are exempted.
+---@param entity LuaEntity?
+---@param has_station boolean
+---@return table[]
+function M.find_non_requestable_combinator_signals(entity, has_station)
+  local results = {}
+  if not (entity and entity.valid and entity_util.effective_type(entity) == "constant-combinator") then
+    return results
+  end
+  local cb = entity.get_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+  if not (cb and cb.valid and cb.sections) then
+    return results
+  end
+
+  local wired_to_crafter = nil
+  for _, sec in ipairs(cb.sections) do
+    if sec.valid and sec.active and sec.filters then
+      local mult = sec.multiplier or 1
+      for slot_idx, flt in ipairs(sec.filters) do
+        if flt.value and flt.value.name then
+          local stype = flt.value.type or "item"
+          if stype ~= "item" and stype ~= "fluid" and stype ~= "virtual" then
+            local val = (flt.min or 0) * mult
+            local exempt = false
+            if (not has_station) and stype == "recipe" and val > 0 then
+              if wired_to_crafter == nil then
+                wired_to_crafter = is_wired_to_crafter(entity)
+              end
+              exempt = wired_to_crafter
+            end
+            if not exempt then
+              results[#results + 1] = {
+                sec_index = sec.index,
+                slot_index = slot_idx,
+                type = stype,
+                name = flt.value.name,
+                quality = flt.value.quality,
+                min = flt.min or 0,
+                max = flt.max,
+                display_val = math.floor(val + 0.5),
+                replacement = find_requestable_replacement(stype, flt.value.name),
+              }
+            end
+          end
+        end
+      end
+    end
+  end
+  return results
 end
 
 return M
