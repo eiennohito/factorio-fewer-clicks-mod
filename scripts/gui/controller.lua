@@ -190,16 +190,9 @@ local function commit_cond_preset_text(player_index, bucket, text, save_rollback
     end
   end
 
-  local applied = entity_actions.apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
-  local save_unapplied_logistic = (not applied)
-    and on_off.is_connected
-    and on_off.cond_target == "logistic"
-    and preset.signal == nil
-  if applied or save_unapplied_logistic then
-    condition_presets.record_cond_preset(player_index, target_bucket, preset)
-    return true
-  end
-  return false
+  condition_presets.record_cond_preset(player_index, target_bucket, preset, true)
+  entity_actions.apply_cond_preset_to_entity(player, entity, etype, mapping, preset, true)
+  return true
 end
 
 local function resolve_req_preset_bucket(etype, mapping, bucket)
@@ -367,7 +360,7 @@ function M.on_gui_closed(event)
               comparator = cur_comp,
               value = cur_const,
               stacks = false,
-            })
+            }, false)
           end
         end
       end
@@ -475,12 +468,9 @@ function M.on_gui_click(event)
     elseif event.shift and event.button == defines.mouse_button_type.right then
       condition_presets.bind_preset_slot(player.index, bucket, tags.index, "b")
     elseif event.button == defines.mouse_button_type.left then
-      local presets = condition_presets.get_player_cond_presets(player.index, bucket)
-      local preset = presets[tags.index]
+      local preset = condition_presets.select_active_preset(player.index, bucket, tags.index)
       if preset then
-        if entity_actions.apply_cond_preset_to_entity(player, entity, etype, mapping, preset) then
-          condition_presets.record_cond_preset(player.index, bucket, preset)
-        end
+        entity_actions.apply_cond_preset_to_entity(player, entity, etype, mapping, preset, false)
       end
     end
     render_and_sync(player, entity)

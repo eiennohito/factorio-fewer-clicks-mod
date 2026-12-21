@@ -208,11 +208,11 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
       end
     end
 
-    local cand_preset_ctx = need_recipe_preview and {
+    local cand_preset_ctx = {
       entity = entity,
       robot_stack = robot_stack,
       recipe = rec,
-    } or nil
+    }
 
     local btn_tags = {
       mod = "fewer-clicks",
@@ -368,15 +368,25 @@ local function render_condition_bar(frame, player, entity, etype, state, selecte
   input_flow.style.top_margin = 4
   input_flow.style.vertical_align = "center"
 
+  local robot_stack = (etype ~= "pump") and request_presets.get_robot_stack_size(entity, player.force) or nil
+  local input_tip = (etype == "pump")
+    and { "fewer-clicks.tooltip-cond-preset-input-fluid" }
+    or { "fewer-clicks.tooltip-cond-preset-input", tostring(robot_stack or 1) }
+
   local tf = input_flow.add({
     type = "textfield",
     text = "",
     icon_selector = true,
     lose_focus_on_confirm = true,
-    tooltip = { "fewer-clicks.tooltip-cond-preset-input" },
+    tooltip = input_tip,
     tags = { mod = "fewer-clicks", action = "cond_preset_input", bucket = bucket },
   })
   tf.style.width = 164
+
+  local has_selected_sig = (state.circuit_enabled == true
+    and state.circuit_cond ~= nil
+    and state.circuit_cond.first_signal ~= nil
+    and state.circuit_cond.first_signal.name ~= nil)
 
   local presets = condition_presets.get_player_cond_presets(player.index, bucket)
   if #presets > 0 then
@@ -396,13 +406,13 @@ local function render_condition_bar(frame, player, entity, etype, state, selecte
         end
         row_width = row_width + w
 
-        local target_sig, resolved_val = condition_presets.resolve_preset_target(p, entity, etype, state, selected_q)
+        local target_sig, resolved_val = condition_presets.resolve_preset_target(p, entity, etype, state, selected_q, player.force)
         make_chip_button(
           cur_row,
           condition_presets.format_cond_preset_caption(p),
-          condition_presets.build_cond_preset_tooltip(p, target_sig, resolved_val),
+          condition_presets.build_cond_preset_tooltip(p, target_sig, resolved_val, has_selected_sig),
           { mod = "fewer-clicks", action = "cond_preset_apply", bucket = bucket, index = i },
-          condition_presets.preset_matches_state(p, state, entity, etype, selected_q)
+          p.active == true
         )
       end
     end

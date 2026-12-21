@@ -634,6 +634,139 @@ local function run_synthetic_suite(stats)
     assert_panel_shape(mine_plain, "unwired land-mine", false, false, false, nil)
     assert_panel_shape(mine_wired, "wired land-mine", true, true, false, nil)
 
+    -- Direct state-machine test: selecting a preset on an empty entity activates only;
+    -- once a signal is selected, clicking presets evaluates and updates immediately.
+    if ins_wired and ins_wired.valid then
+      local map, etype = entity_config.get_gui_mapping(ins_wired)
+      assert(map ~= nil, "Expected gui mapping for wired inserter")
+      entity_actions.clear_entity_condition(ins_wired, map, "circuit")
+      local prev_ins_presets = storage.condition_presets and storage.condition_presets[player.index] and condition_presets.copy_preset_list(storage.condition_presets[player.index]["inserter:circuit"]) or nil
+      if storage.condition_presets then
+        storage.condition_presets[player.index] = storage.condition_presets[player.index] or {}
+        storage.condition_presets[player.index]["inserter:circuit"] = nil
+      end
+
+      local ok_sm, err_sm = pcall(function()
+        -- Ensure empty state refuses preset application without explicit signal.
+        local p_formula = condition_parser.parse_condition_preset("<2s", true)
+        assert(p_formula ~= nil and p_formula.expr == "2s", "Expected <2s formula preset")
+        assert(entity_actions.apply_cond_preset_to_entity(player, ins_wired, etype, map, p_formula, false) == false,
+          "apply_cond_preset_to_entity must not mutate empty entity")
+        local cb0 = ins_wired.get_control_behavior()
+        assert(not (cb0 and cb0.valid and cb0.circuit_enable_disable), "Empty inserter must remain disabled")
+
+        open_entity_gui(player, ins_wired)
+        -- Chip 2 is seeded `<1x`; clicking it on empty entity must activate it WITHOUT enabling condition.
+        local _, elems = find_panel_elements(player)
+        local chip2 = nil
+        for _, el in ipairs(elems) do
+          if el.valid and el.tags and el.tags.action == "cond_preset_apply" and el.tags.index == 2 then
+            chip2 = el
+            break
+          end
+        end
+        assert(chip2 ~= nil, "Expected seeded chip 2 on wired inserter")
+        controller.on_gui_click(make_click_event(player.index, chip2, defines.mouse_button_type.left, false, false))
+        local active_after = condition_presets.get_active_preset(player.index, "inserter:circuit")
+        assert(active_after.comparator == "<" and active_after.stacks == true and active_after.value == 1,
+          "Clicking chip 2 did not activate <1x preset")
+        local cb1 = ins_wired.get_control_behavior()
+        assert(not (cb1 and cb1.valid and cb1.circuit_enable_disable),
+          "Selecting preset chip on empty inserter must not enable condition")
+
+        -- Now RMB on a pick icon -> sets signal and evaluates active `<1x` preset!
+        local pick = find_first_action_el(player, "pick")
+        assert(pick ~= nil, "Expected pick icon on wired inserter")
+        local picked_name = pick.tags.sig_name --[[@as string]]
+        local picked_stack = (prototypes.item[picked_name] and prototypes.item[picked_name].stack_size) or 50
+        controller.on_gui_click(make_click_event(player.index, pick, defines.mouse_button_type.right, false, false))
+        local cb2 = ins_wired.get_control_behavior() --[[@as any]]
+        assert(cb2 and cb2.valid and cb2.circuit_enable_disable == true,
+          "RMB on empty inserter did not enable condition")
+        assert(cb2.circuit_condition and cb2.circuit_condition.first_signal and cb2.circuit_condition.first_signal.name == picked_name,
+          "RMB on empty inserter did not set picked signal")
+        assert(cb2.circuit_condition.comparator == "<" and cb2.circuit_condition.constant == picked_stack,
+          string.format("RMB active <1x expected < %d, got %s %s", picked_stack, tostring(cb2.circuit_condition.comparator), tostring(cb2.circuit_condition.constant)))
+
+        -- With a signal already selected, clicking chip 1 (`>0`) activates AND updates condition immediately.
+        local _, elems2 = find_panel_elements(player)
+        local chip1 = nil
+        for _, el in ipairs(elems2) do
+          if el.valid and el.tags and el.tags.action == "cond_preset_apply" and el.tags.index == 1 then
+            chip1 = el
+            break
+          end
+        end
+        assert(chip1 ~= nil, "Expected seeded chip 1 on wired inserter")
+        controller.on_gui_click(make_click_event(player.index, chip1, defines.mouse_button_type.left, false, false))
+        local cb3 = ins_wired.get_control_behavior() --[[@as any]]
+        assert(cb3.circuit_condition.comparator == ">" and cb3.circuit_condition.constant == 0,
+          "Clicking chip 1 on configured inserter did not update condition to > 0")
+
+        -- Enter formula preset `<min(2r, s/2)` with a signal already selected -> evaluates & applies.
+        local inp = find_first_action_el(player, "cond_preset_input")
+        assert(inp ~= nil, "Expected cond_preset_input on wired inserter")
+        inp.text = "<min(2r, s/2)"
+        controller.on_gui_text_changed({
+          name = defines.events.on_gui_text_changed,
+          tick = game.tick,
+          player_index = player.index,
+          element = inp,
+          text = "<min(2r, s/2)",
+        })
+        controller.on_gui_confirmed({
+          name = defines.events.on_gui_confirmed,
+          tick = game.tick,
+          player_index = player.index,
+          element = inp,
+          alt = false,
+          control = false,
+          shift = false,
+        })
+        local r_cap = request_presets.get_robot_stack_size(ins_wired, player.force)
+        local expected_val = math.floor(math.min(2 * r_cap, picked_stack / 2) + 0.5)
+        local cb4 = ins_wired.get_control_behavior() --[[@as any]]
+        assert(cb4.circuit_condition.comparator == "<" and cb4.circuit_condition.constant == expected_val,
+          string.format("Formula <min(2r, s/2) expected %d, got %s", expected_val, tostring(cb4.circuit_condition.constant)))
+
+        -- Clear condition and enter `<2s` on empty inserter -> saves & activates, leaves condition empty.
+        entity_actions.clear_entity_condition(ins_wired, map, "circuit")
+        local inp2 = find_first_action_el(player, "cond_preset_input")
+        assert(inp2 ~= nil, "Expected cond_preset_input after formula commit")
+        inp2.text = "<2s"
+        controller.on_gui_text_changed({
+          name = defines.events.on_gui_text_changed,
+          tick = game.tick,
+          player_index = player.index,
+          element = inp2,
+          text = "<2s",
+        })
+        controller.on_gui_confirmed({
+          name = defines.events.on_gui_confirmed,
+          tick = game.tick,
+          player_index = player.index,
+          element = inp2,
+          alt = false,
+          control = false,
+          shift = false,
+        })
+        local active_2s = condition_presets.get_active_preset(player.index, "inserter:circuit")
+        assert(active_2s and active_2s.expr == "2s", "Entering <2s on empty inserter did not save & activate")
+        local cb5 = ins_wired.get_control_behavior() --[[@as any]]
+        assert(not (cb5 and cb5.valid and cb5.circuit_enable_disable),
+          "Entering <2s on empty inserter must not enable condition")
+
+        close_entity_gui(player, ins_wired)
+      end)
+
+      if storage.condition_presets and storage.condition_presets[player.index] then
+        storage.condition_presets[player.index]["inserter:circuit"] = prev_ins_presets
+      end
+      if not ok_sm then
+        error(err_sm)
+      end
+    end
+
     for _, ent in ipairs(spawned) do
       if ent.valid and ent ~= asm and ent ~= tank then
         exercise_entity_gui(player, ent, stats, true)
@@ -737,11 +870,28 @@ local function run_unit_checks()
   local p5 = condition_parser.parse_condition_preset("[signal-check]>=1", true)
   assert(p5 and p5.signal and p5.signal.name == "signal-check" and p5.comparator == "≥" and p5.value == 1 and not p5.stacks, "parse [signal-check]>=1 failed")
 
+  local p_s = condition_parser.parse_condition_preset("<2s", true)
+  assert(p_s and p_s.signal == nil and p_s.comparator == "<" and p_s.expr == "2s" and p_s.expr_key == "2s", "parse <2s failed")
+
+  local p_mm = condition_parser.parse_condition_preset("<min(2r, s/2)", true)
+  assert(p_mm and p_mm.comparator == "<" and p_mm.expr == "min(2r, s/2)" and p_mm.expr_key == "min(2r,s/2)", "parse <min(2r, s/2) failed")
+
+  local p_r = condition_parser.parse_condition_preset(">=2r + 1", true)
+  assert(p_r and p_r.comparator == "≥" and p_r.expr == "2r + 1", "parse >=2r + 1 failed")
+
+  local p_lit = condition_parser.parse_condition_preset("<25k + 5k", false)
+  assert(p_lit and p_lit.comparator == "<" and p_lit.expr == "25k + 5k", "parse <25k + 5k failed")
+
+  assert(condition_parser.parse_condition_preset("<10i", true) == nil, "condition preset must reject variable i")
+  assert(condition_parser.parse_condition_preset("<10/c", true) == nil, "condition preset must reject variable c")
+  assert(condition_parser.parse_condition_preset("<2s", false) == nil, "fluid condition preset must reject variable s")
+  assert(condition_parser.parse_condition_preset("<2r", false) == nil, "fluid condition preset must reject variable r")
+
   assert(condition_parser.parse_condition_preset("", true) == nil, "empty preset should fail")
   assert(condition_parser.parse_condition_preset("invalid", true) == nil, "invalid preset should fail")
   assert(condition_parser.parse_condition_preset("[no-such-signal]>=1", true) == nil, "unknown signal preset should fail")
 
-  -- gui.condition_presets: seeding, recording, pinning, locking, removal protection, and LRU eviction
+  -- gui.condition_presets: 3-mode seeding, active selection, recording, pinning, locking, removal protection, dedup, and LRU eviction
   local test_pidx = 65535
   local test_bucket = "fc_unit_test:circuit"
   storage.condition_presets = storage.condition_presets or {}
@@ -750,13 +900,28 @@ local function run_unit_checks()
 
   local ok_p, err_p = pcall(function()
     local seeded = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
-    assert(#seeded == 2 and seeded[1].pin_a and seeded[2].pin_b, "seeded invariants failed")
+    assert(#seeded == 2 and seeded[1].active and seeded[1].pin_a and seeded[2].pin_b, "seeded 3-mode invariants failed")
 
-    condition_presets.record_cond_preset(test_pidx, test_bucket, { signal = nil, comparator = "=", value = 5, stacks = false })
+    condition_presets.record_cond_preset(test_pidx, test_bucket, { signal = nil, comparator = "=", value = 5, stacks = false }, true)
     local list = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
-    assert(list[1].comparator == "=" and list[1].value == 5, "record preset did not prepend")
+    assert(list[1].comparator == "=" and list[1].value == 5 and list[1].active == true, "record preset did not prepend and activate")
 
-    -- Lock index 1 and ensure remove_cond_preset refuses locked preset.
+    -- Select active preset without reordering.
+    local picked_act = condition_presets.select_active_preset(test_pidx, test_bucket, 2)
+    assert(picked_act ~= nil and condition_presets.get_active_preset(test_pidx, test_bucket).comparator == seeded[1].comparator,
+      "select_active_preset failed")
+    condition_presets.select_active_preset(test_pidx, test_bucket, 1)
+
+    -- Formula expression dedup (`< 2S` vs `<2s`).
+    condition_presets.record_cond_preset(test_pidx, test_bucket, { signal = nil, comparator = "<", expr = "2s" }, true)
+    local count_before = #condition_presets.get_player_cond_presets(test_pidx, test_bucket)
+    condition_presets.record_cond_preset(test_pidx, test_bucket, { signal = nil, comparator = "<", expr = " 2S " }, true)
+    assert(#condition_presets.get_player_cond_presets(test_pidx, test_bucket) == count_before, "formula preset was not deduped")
+    -- Remove the unlocked unpinned active `<2s` preset and verify `active` reassigns.
+    assert(condition_presets.remove_cond_preset(test_pidx, test_bucket, 1) == true, "unlocked unpinned active formula should be removable")
+    assert(condition_presets.get_active_preset(test_pidx, test_bucket) ~= nil, "active preset not reassigned after removal")
+
+    -- Lock index 1 (`= 5`) and ensure remove_cond_preset refuses locked preset.
     condition_presets.toggle_preset_lock(test_pidx, test_bucket, 1)
     list = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
     assert(list[1].locked == true, "toggle_preset_lock failed")
@@ -774,16 +939,20 @@ local function run_unit_checks()
 
     -- Push enough unlocked presets to trigger LRU eviction (> DEFAULT_MAX_PRESETS = 6).
     for v = 10, 20 do
-      condition_presets.record_cond_preset(test_pidx, test_bucket, { signal = nil, comparator = ">", value = v, stacks = false })
+      condition_presets.record_cond_preset(test_pidx, test_bucket, { signal = nil, comparator = ">", value = v, stacks = false }, true)
     end
     local after = condition_presets.get_player_cond_presets(test_pidx, test_bucket)
     assert(#after == value_spec.DEFAULT_MAX_PRESETS, "LRU eviction did not cap at DEFAULT_MAX_PRESETS")
     local has_locked = false
+    local has_active = false
     local has_a = false
     local has_b = false
     for _, item in ipairs(after) do
       if item.comparator == "=" and item.value == 5 and item.locked then
         has_locked = true
+      end
+      if item.active then
+        has_active = true
       end
       if item.pin_a then
         has_a = true
@@ -792,7 +961,7 @@ local function run_unit_checks()
         has_b = true
       end
     end
-    assert(has_locked and has_a and has_b, "LRU eviction dropped locked or pinned preset")
+    assert(has_locked and has_active and has_a and has_b, "LRU eviction dropped locked, active, or pinned preset")
 
     -- Unlock and remove an unlocked, unpinned preset.
     local unlock_idx = nil

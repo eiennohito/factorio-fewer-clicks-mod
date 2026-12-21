@@ -179,6 +179,12 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
   local icon = entity_util.make_signal_richtext(sig_type, sig_name, selected_q)
   local cond_target = state and state.cond_target or nil
   local is_connected = state and state.is_connected == true
+  local has_selected_sig = (is_connected
+    and state.circuit_enabled == true
+    and state.circuit_cond ~= nil
+    and state.circuit_cond.first_signal ~= nil
+    and state.circuit_cond.first_signal.name ~= nil)
+  local c_ent = preset_ctx and preset_ctx.entity or nil
   local net_label = (cond_target == "logistic")
     and { "fewer-clicks.network-logistic" }
     or { "fewer-clicks.network-circuit" }
@@ -187,22 +193,34 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
   local base = label
 
   if (mapping and mapping.generic) or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and not can_filter) then
+    local p_active = condition_presets.get_active_preset(player.index, bucket)
     local p_a = condition_presets.get_bound_preset(player.index, bucket, "a")
     local p_b = condition_presets.get_bound_preset(player.index, bucket, "b")
+    local active_text = condition_presets.format_preset_action_text(p_active, sig_type, sig_name, selected_q, c_ent, player.force)
+    local rmb_action = has_selected_sig
+      and { "fewer-clicks.cond-rmb-set-signal", net_label }
+      or { "fewer-clicks.cond-rmb-apply-active", net_label, active_text }
     base = {
       "fewer-clicks.tooltip-cond-only",
       icon,
       label,
       net_label,
-      condition_presets.format_preset_action_text(p_a, sig_type, sig_name, selected_q),
-      condition_presets.format_preset_action_text(p_b, sig_type, sig_name, selected_q),
+      active_text,
+      condition_presets.format_preset_action_text(p_a, sig_type, sig_name, selected_q, c_ent, player.force),
+      rmb_action,
+      condition_presets.format_preset_action_text(p_b, sig_type, sig_name, selected_q, c_ent, player.force),
     }
   elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1"
     or (etype == "logistic-container" and mapping and mapping.logistic_mode == "storage")
   then
     if is_connected then
+      local p_active = condition_presets.get_active_preset(player.index, bucket)
       local p_a = condition_presets.get_bound_preset(player.index, bucket, "a")
       local p_b = condition_presets.get_bound_preset(player.index, bucket, "b")
+      local active_text = condition_presets.format_preset_action_text(p_active, "item", sig_name, selected_q, c_ent, player.force)
+      local rmb_action = has_selected_sig
+        and { "fewer-clicks.cond-rmb-set-signal", net_label }
+        or { "fewer-clicks.cond-rmb-apply-active", net_label, active_text }
       local tip_key
       if etype == "inserter" then
         tip_key = "fewer-clicks.tooltip-inserter-filter"
@@ -216,8 +234,9 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
         icon,
         label,
         net_label,
-        condition_presets.format_preset_action_text(p_a, "item", sig_name, selected_q),
-        condition_presets.format_preset_action_text(p_b, "item", sig_name, selected_q),
+        condition_presets.format_preset_action_text(p_a, "item", sig_name, selected_q, c_ent, player.force),
+        rmb_action,
+        condition_presets.format_preset_action_text(p_b, "item", sig_name, selected_q, c_ent, player.force),
       }
     else
       local tip_key
@@ -234,14 +253,16 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
     if not is_connected or cond_target == "logistic" then
       base = { "fewer-clicks.tooltip-pump-filter-only", icon, label }
     else
+      local p_active = condition_presets.get_active_preset(player.index, "pump:circuit")
       local p_a = condition_presets.get_bound_preset(player.index, "pump:circuit", "a")
       local p_b = condition_presets.get_bound_preset(player.index, "pump:circuit", "b")
       base = {
         "fewer-clicks.tooltip-pump",
         icon,
         label,
-        condition_presets.format_preset_action_text(p_a, "fluid", sig_name, selected_q),
-        condition_presets.format_preset_action_text(p_b, "fluid", sig_name, selected_q),
+        condition_presets.format_preset_action_text(p_active, "fluid", sig_name, selected_q, c_ent, player.force),
+        condition_presets.format_preset_action_text(p_a, "fluid", sig_name, selected_q, c_ent, player.force),
+        condition_presets.format_preset_action_text(p_b, "fluid", sig_name, selected_q, c_ent, player.force),
       }
     end
   elseif etype == "splitter" or etype == "lane-splitter" then

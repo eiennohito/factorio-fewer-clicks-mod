@@ -133,9 +133,32 @@ function M.clear_entity_condition(entity, mapping, cond_target)
   end)
 end
 
-function M.resolve_candidate_preset_action(entity, mapping, cond_target, sig_type, sig_name, selected_q, preset)
-  local target_sig, resolved_val = condition_presets.compute_candidate_preset_params(preset, sig_type, sig_name, selected_q)
-  if not cond_target then
+function M.has_selected_condition_signal(state)
+  return state ~= nil
+    and state.is_connected == true
+    and state.circuit_enabled == true
+    and state.circuit_cond ~= nil
+    and state.circuit_cond.first_signal ~= nil
+    and state.circuit_cond.first_signal.name ~= nil
+end
+
+local function has_active_on_off_signal(on_off, target)
+  if target == "logistic" then
+    return on_off.logistic_enabled == true
+      and on_off.logistic_cond ~= nil
+      and on_off.logistic_cond.first_signal ~= nil
+      and on_off.logistic_cond.first_signal.name ~= nil
+  end
+  return on_off.circuit_enabled == true
+    and on_off.circuit_cond ~= nil
+    and on_off.circuit_cond.first_signal ~= nil
+    and on_off.circuit_cond.first_signal.name ~= nil
+end
+
+function M.resolve_candidate_preset_action(player, entity, mapping, cond_target, sig_type, sig_name, selected_q, preset)
+  local force = player and player.force or nil
+  local target_sig, resolved_val = condition_presets.compute_candidate_preset_params(preset, sig_type, sig_name, selected_q, entity, force)
+  if not cond_target or resolved_val == nil or not (target_sig and target_sig.name) then
     return false
   end
   return M.set_entity_condition(
@@ -235,22 +258,29 @@ function M.restore_raw_condition_state(rec)
   end)
 end
 
-function M.apply_cond_preset_to_entity(player, entity, etype, mapping, preset)
+function M.apply_cond_preset_to_entity(player, entity, etype, mapping, preset, allow_explicit_signal_on_empty)
   local selected_q = entity_util.get_player_quality(player)
   local state = entity_config.get_active_state(entity, etype, mapping, selected_q)
   if not (state.is_connected and state.cond_target) then
     return false
   end
-  local target_sig, resolved_val = condition_presets.resolve_preset_target(preset, entity, etype, state, selected_q)
+  local has_sig = M.has_selected_condition_signal(state)
+  if not has_sig and not (allow_explicit_signal_on_empty and preset.signal ~= nil) then
+    return false
+  end
+  local target_sig, resolved_val = condition_presets.resolve_preset_target(preset, entity, etype, state, selected_q, player.force)
+  if not (target_sig and target_sig.name and resolved_val ~= nil) then
+    return false
+  end
   local ok = M.set_entity_condition(
     entity,
     mapping,
     state.cond_target,
-    target_sig and target_sig.type or nil,
-    target_sig and target_sig.name or nil,
+    target_sig.type,
+    target_sig.name,
     preset.comparator,
     resolved_val,
-    target_sig and target_sig.quality or nil
+    target_sig.quality
   )
   M.update_open_cond_snapshot(player, entity, etype, mapping)
   return ok
@@ -266,14 +296,19 @@ local function pick_condition_only(player, entity, etype, mapping, sig_type, sig
   if event.control and is_right then
     M.clear_entity_condition(entity, mapping, target)
   elseif is_left then
-    local preset = condition_presets.get_bound_preset(player.index, bucket, "a")
-    M.resolve_candidate_preset_action(entity, mapping, target, sig_type, sig_name, selected_q, preset)
+    local preset = event.shift
+      and condition_presets.get_bound_preset(player.index, bucket, "a")
+      or condition_presets.get_active_preset(player.index, bucket)
+    M.resolve_candidate_preset_action(player, entity, mapping, target, sig_type, sig_name, selected_q, preset)
   elseif is_right then
     if event.shift then
       local preset = condition_presets.get_bound_preset(player.index, bucket, "b")
-      M.resolve_candidate_preset_action(entity, mapping, target, sig_type, sig_name, selected_q, preset)
-    else
+      M.resolve_candidate_preset_action(player, entity, mapping, target, sig_type, sig_name, selected_q, preset)
+    elseif has_active_on_off_signal(on_off, target) then
       M.copy_signal_to_condition(entity, mapping, target, sig_type, sig_name, selected_q)
+    else
+      local preset = condition_presets.get_active_preset(player.index, bucket)
+      M.resolve_candidate_preset_action(player, entity, mapping, target, sig_type, sig_name, selected_q, preset)
     end
   end
 end
@@ -289,13 +324,18 @@ local function pick_filter_and_condition(player, entity, etype, mapping, sig_nam
       M.clear_entity_condition(entity, mapping, target)
     elseif event.shift and is_left then
       local preset = condition_presets.get_bound_preset(player.index, bucket, "a")
-      M.resolve_candidate_preset_action(entity, mapping, target, "item", sig_name, selected_q, preset)
+      M.resolve_candidate_preset_action(player, entity, mapping, target, "item", sig_name, selected_q, preset)
     elseif is_right then
       if event.shift then
         local preset = condition_presets.get_bound_preset(player.index, bucket, "b")
-        M.resolve_candidate_preset_action(entity, mapping, target, "item", sig_name, selected_q, preset)
+        M.resolve_candidate_preset_action(player, entity, mapping, target, "item", sig_name, selected_q, preset)
       elseif not event.control then
-        M.copy_signal_to_condition(entity, mapping, target, "item", sig_name, selected_q)
+        if has_active_on_off_signal(on_off, target) then
+          M.copy_signal_to_condition(entity, mapping, target, "item", sig_name, selected_q)
+        else
+          local preset = condition_presets.get_active_preset(player.index, bucket)
+          M.resolve_candidate_preset_action(player, entity, mapping, target, "item", sig_name, selected_q, preset)
+        end
       end
     end
   end
@@ -330,12 +370,15 @@ local function pick_pump(player, entity, mapping, sig_name, selected_q, is_left,
       if not event.shift and do_filter and (entity.fluids_count or 0) >= 1 then
         pcall(function() entity.set_fluid_filter(1, sig_name) end)
       end
-      local preset = condition_presets.get_bound_preset(player.index, "pump:circuit", "a")
-      M.resolve_candidate_preset_action(entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
+      local preset = event.shift
+        and condition_presets.get_bound_preset(player.index, "pump:circuit", "a")
+        or condition_presets.get_active_preset(player.index, "pump:circuit")
+      M.resolve_candidate_preset_action(player, entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
     elseif is_right then
-      local slot = event.shift and "b" or "a"
-      local preset = condition_presets.get_bound_preset(player.index, "pump:circuit", slot)
-      M.resolve_candidate_preset_action(entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
+      local preset = event.shift
+        and condition_presets.get_bound_preset(player.index, "pump:circuit", "b")
+        or condition_presets.get_active_preset(player.index, "pump:circuit")
+      M.resolve_candidate_preset_action(player, entity, mapping, "circuit", "fluid", sig_name, selected_q, preset)
     end
   end
 end

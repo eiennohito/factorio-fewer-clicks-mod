@@ -10,7 +10,7 @@ Ranks items and fluids from connected machines and recipes, inserter pickup/drop
 
 ## Presets and formulas
 
-Conditions: save reusable rules like `<1x`, `>=2`, `any<2x`, `all>0`, or `[signal-check]>=1` (`x` multiplies by item stack size; `k`, `M`, `G` supported) and bind two favorites to icon clicks.
+Conditions: save reusable rules like `<1x`, `<2s`, `<min(2r, s/2)`, `>=2`, `any<2x`, `all>0`, or `[signal-check]>=1` (`x` and `s` = item stack size, `r` = robot cargo size, `k`/`M`/`G`, arithmetic, `min`/`max`) and bind two favorites to `Shift+LMB` / `Shift+RMB` icon clicks. Selecting a preset on an empty entity only activates it; once a signal is selected, it evaluates and applies immediately.
 
 Request and combinator amounts: save expressions that scale per item and recipe—for example `min(2r + 1, s/2 + 1)` or `max(i, 2r, 10)` on requester/buffer chests, or `-10s`, `-max(10i, 5k, 10k/c)`, and `0` on constant combinators. Supports `s` (stack size), `r` (robot cargo size), `c` (recipe craft time in seconds on `RMB`, `1` on `LMB`), `i` (recipe ingredient count on `RMB`, `1` on `LMB`), `k`/`m`/`g`, `+ - * /`, parentheses, `min(...)`, and `max(...)`. Right-click any item on a requester/buffer chest or constant combinator to fill all of its recipe's ingredients at once, or click `Inputs` / `All` on a constant combinator to pull missing ingredients for a nearby crafting block.
 
@@ -24,9 +24,9 @@ Constant combinators wired to Cybersyn 1/2 or LTN stations show total requested 
 
 | Entity | Controls |
 | --- | --- |
-| Inserters, loaders, storage chests | `LMB` toggle filter (1-slot storage chests replace in one click). When wired (or on the logistic network for inserters/loaders): `Shift+LMB` LMB preset, `RMB` set condition signal, `Shift+RMB` RMB preset, `Ctrl+RMB` clear condition |
-| Wired / logistic-connected entities (passive/active provider chests, belts, machines, boilers, drills, lamps, offshore pumps, power switches, train stops, agricultural towers, asteroid collectors, turrets, speakers, rail signals, walls/gates, land mines) | `LMB` / `Shift+LMB` LMB preset, `RMB` set signal, `Shift+RMB` RMB preset, `Ctrl+RMB` clear condition |
-| Pumps | `LMB` toggle fluid filter (or filter + circuit LMB preset when wired; `Shift+LMB` circuit only), `RMB` circuit LMB preset (`Shift+RMB` RMB preset), `Ctrl+RMB` clear |
+| Inserters, loaders, storage chests | `LMB` toggle filter (1-slot storage chests replace in one click). When wired (or on the logistic network for inserters/loaders): `RMB` active preset (or swap signal if set), `Shift+LMB` LMB preset, `Shift+RMB` RMB preset, `Ctrl+RMB` clear condition |
+| Wired / logistic-connected entities (passive/active provider chests, belts, machines, boilers, drills, lamps, offshore pumps, power switches, train stops, agricultural towers, asteroid collectors, turrets, speakers, rail signals, walls/gates, land mines) | `LMB` active preset, `Shift+LMB` LMB preset, `RMB` active preset (or swap signal if set), `Shift+RMB` RMB preset, `Ctrl+RMB` clear condition |
+| Pumps | `LMB` toggle fluid filter (or filter + circuit active preset when wired; `Shift+LMB` circuit LMB preset), `RMB` circuit active preset (`Shift+RMB` RMB preset), `Ctrl+RMB` clear |
 | Splitters | `LMB` toggle splitter filter (sets output priority if unset) |
 | Requester & buffer chests | `LMB` toggle active preset, `Shift+LMB` set LMB preset, `RMB` add recipe ingredients (active preset), `Shift+RMB` add recipe ingredients (RMB preset), `Ctrl+RMB` clear slot. Shows the condition bar when wired |
 | Constant combinators | Same icon clicks as requester/buffer chests (items and fluids, negative values and `0` allowed). Click `Inputs` / `All` to fill missing block ingredients |

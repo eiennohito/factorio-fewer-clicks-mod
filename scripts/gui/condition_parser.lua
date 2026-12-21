@@ -2,6 +2,7 @@
 
 local entity_util = require("scripts.common.entity_util")
 local value_spec = require("scripts.common.value_spec")
+local request_expr = require("scripts.gui.request_expr")
 
 local M = {}
 
@@ -205,21 +206,47 @@ function M.parse_condition_preset(text, default_allow_stacks)
   end
 
   local val_str = s:sub(comp_end + 1):match("^%s*(.-)%s*$")
-  local allow_stacks = default_allow_stacks ~= false
+  local allow_item_vars = default_allow_stacks ~= false
   if sig then
-    allow_stacks = (sig.type ~= "fluid")
+    allow_item_vars = (sig.type ~= "fluid")
   end
 
-  local val_spec = value_spec.parse_value_spec(val_str, allow_stacks)
-  if not val_spec then
+  local val_spec = value_spec.parse_value_spec(val_str, allow_item_vars)
+  if val_spec then
+    return {
+      signal = sig,
+      comparator = comp,
+      value = val_spec.value,
+      stacks = val_spec.stacks,
+    }
+  end
+
+  local parsed = request_expr.parse(val_str)
+  if not parsed or parsed.uses_c or parsed.uses_i then
     return nil
   end
-
+  if not allow_item_vars and (parsed.uses_s or parsed.uses_r) then
+    return nil
+  end
+  if request_expr.is_literal_number(parsed) then
+    local v = request_expr.eval_signed_int(parsed, {})
+    if v == nil then
+      return nil
+    end
+    return {
+      signal = sig,
+      comparator = comp,
+      value = v,
+      stacks = false,
+    }
+  end
   return {
     signal = sig,
     comparator = comp,
-    value = val_spec.value,
-    stacks = val_spec.stacks,
+    expr = parsed.expr,
+    expr_key = parsed.key,
+    value = 0,
+    stacks = false,
   }
 end
 
