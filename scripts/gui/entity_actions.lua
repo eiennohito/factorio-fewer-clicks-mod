@@ -29,6 +29,9 @@ function M.toggle_slot_filter(entity, etype, sig_name, quality)
     local fname = entity_util.extract_filter_name(raw)
     if fname then
       local fq = entity_util.extract_filter_quality(raw)
+      if etype == "logistic-container" and fq == nil then
+        fq = "normal"
+      end
       if fname == sig_name and (not q_active or fq == target_q) and not found_idx then
         found_idx = i
       else
@@ -44,11 +47,18 @@ function M.toggle_slot_filter(entity, etype, sig_name, quality)
     if etype == "inserter" and remaining == 0 then
       entity.use_filters = false
     end
-  elseif first_empty then
-    if etype == "inserter" then
-      entity.use_filters = true
+  else
+    local target_slot = first_empty or (fcount == 1 and 1 or nil)
+    if target_slot then
+      if etype == "inserter" then
+        entity.use_filters = true
+      end
+      if etype == "logistic-container" then
+        entity.set_filter(target_slot, { name = sig_name, quality = target_q })
+      else
+        entity.set_filter(target_slot, { name = sig_name, quality = target_q, comparator = "=" })
+      end
     end
-    entity.set_filter(first_empty, { name = sig_name, quality = target_q, comparator = "=" })
   end
   return true
 end
@@ -97,6 +107,12 @@ function M.set_entity_condition(entity, mapping, cond_target, sig_type, sig_name
   return ok
 end
 
+local function clear_circuit_condition(cb)
+  if not pcall(function() cb.circuit_condition = nil end) then
+    pcall(function() cb.circuit_condition = {} end)
+  end
+end
+
 function M.clear_entity_condition(entity, mapping, cond_target)
   local cb = entity.get_control_behavior()
   if not (cb and cb.valid) then
@@ -112,7 +128,7 @@ function M.clear_entity_condition(entity, mapping, cond_target)
       elseif not (mapping and mapping.condition_only) then
         cb.circuit_enable_disable = false
       end
-      cb.circuit_condition = nil
+      clear_circuit_condition(cb)
     end
   end)
 end
@@ -210,7 +226,11 @@ function M.restore_raw_condition_state(rec)
       elseif not (rec.mapping and rec.mapping.condition_only) then
         cb.circuit_enable_disable = rec.prev_enabled == true
       end
-      cb.circuit_condition = rec.prev_cond
+      if rec.prev_cond == nil then
+        clear_circuit_condition(cb)
+      else
+        cb.circuit_condition = rec.prev_cond
+      end
     end
   end)
 end
@@ -546,13 +566,15 @@ function M.handle_pick(player, entity, etype, mapping, tags, event)
     or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and (entity.filter_slot_count or 0) <= 0)
   then
     pick_condition_only(player, entity, etype, mapping, sig_type, sig_name, selected_q, is_left, is_right, event)
-  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" then
+  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1"
+    or (etype == "logistic-container" and mapping and mapping.logistic_mode == "storage")
+  then
     pick_filter_and_condition(player, entity, etype, mapping, sig_name, selected_q, is_left, is_right, event)
   elseif etype == "pump" then
     pick_pump(player, entity, mapping, sig_name, selected_q, is_left, is_right, event)
   elseif etype == "splitter" or etype == "lane-splitter" then
     pick_splitter(entity, sig_name, selected_q, is_left)
-  elseif etype == "logistic-container" then
+  elseif etype == "logistic-container" and mapping and mapping.has_requests then
     pick_logistic_container(player, entity, sig_name, selected_q, is_left, is_right, event)
   elseif etype == "constant-combinator" then
     pick_constant_combinator(player, entity, sig_type, sig_name, selected_q, is_left, is_right, event)

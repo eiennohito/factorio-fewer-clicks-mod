@@ -197,11 +197,20 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
       condition_presets.format_preset_action_text(p_a, sig_type, sig_name, selected_q),
       condition_presets.format_preset_action_text(p_b, sig_type, sig_name, selected_q),
     }
-  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" then
+  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1"
+    or (etype == "logistic-container" and mapping and mapping.logistic_mode == "storage")
+  then
     if is_connected then
       local p_a = condition_presets.get_bound_preset(player.index, bucket, "a")
       local p_b = condition_presets.get_bound_preset(player.index, bucket, "b")
-      local tip_key = (etype == "inserter") and "fewer-clicks.tooltip-inserter-filter" or "fewer-clicks.tooltip-loader"
+      local tip_key
+      if etype == "inserter" then
+        tip_key = "fewer-clicks.tooltip-inserter-filter"
+      elseif etype == "logistic-container" then
+        tip_key = "fewer-clicks.tooltip-storage-chest"
+      else
+        tip_key = "fewer-clicks.tooltip-loader"
+      end
       base = {
         tip_key,
         icon,
@@ -211,7 +220,14 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
         condition_presets.format_preset_action_text(p_b, "item", sig_name, selected_q),
       }
     else
-      local tip_key = (etype == "inserter") and "fewer-clicks.tooltip-inserter-filter-only" or "fewer-clicks.tooltip-loader-filter-only"
+      local tip_key
+      if etype == "inserter" then
+        tip_key = "fewer-clicks.tooltip-inserter-filter-only"
+      elseif etype == "logistic-container" then
+        tip_key = "fewer-clicks.tooltip-storage-chest-filter-only"
+      else
+        tip_key = "fewer-clicks.tooltip-loader-filter-only"
+      end
       base = { tip_key, icon, label }
     end
   elseif etype == "pump" then
@@ -230,7 +246,7 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
     end
   elseif etype == "splitter" or etype == "lane-splitter" then
     base = { "fewer-clicks.tooltip-splitter", icon, label }
-  elseif etype == "logistic-container" then
+  elseif etype == "logistic-container" and mapping and mapping.has_requests then
     local p_active = request_presets.get_active_preset(player.index, request_presets.DEFAULT_BUCKET)
     local p_a = request_presets.get_bound_preset(player.index, "a", request_presets.DEFAULT_BUCKET)
     local p_b = request_presets.get_bound_preset(player.index, "b", request_presets.DEFAULT_BUCKET)

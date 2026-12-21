@@ -290,7 +290,7 @@ function M.resolve_preset_target(preset, entity, etype, state, selected_q)
     }
   elseif etype == "pump" and state and state.fluid_filter then
     target_sig = { type = "fluid", name = state.fluid_filter }
-  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" then
+  elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1" or etype == "logistic-container" then
     local fname, fq = entity_config.find_entity_first_item_filter(entity, etype)
     if fname then
       target_sig = { type = "item", name = fname, quality = fq or selected_q }

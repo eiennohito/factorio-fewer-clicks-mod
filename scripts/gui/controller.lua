@@ -85,8 +85,7 @@ local function poll_open_guis()
       if not (player and player.valid and ent and ent.valid) then
         watched[pidx] = nil
       else
-        local etype = entity_util.effective_type(ent)
-        local raw_map = entity_config.ENTITY_GUI_MAP[etype] or entity_config.GENERIC_ON_OFF_GUI_MAP[etype]
+        local raw_map = entity_config.get_cond_watch_mapping(ent)
         if not raw_map then
           watched[pidx] = nil
         else
@@ -203,8 +202,8 @@ local function commit_cond_preset_text(player_index, bucket, text, save_rollback
   return false
 end
 
-local function resolve_req_preset_bucket(etype, bucket)
-  if etype == "logistic-container" then
+local function resolve_req_preset_bucket(etype, mapping, bucket)
+  if etype == "logistic-container" and mapping and mapping.has_requests then
     return request_presets.DEFAULT_BUCKET
   end
   if etype == "constant-combinator" then
@@ -223,7 +222,7 @@ local function commit_req_preset_text(player_index, bucket, text, save_rollback_
     return false
   end
   local mapping, etype = entity_config.get_gui_mapping(entity)
-  local target_bucket = mapping and resolve_req_preset_bucket(etype, bucket) or nil
+  local target_bucket = mapping and resolve_req_preset_bucket(etype, mapping, bucket) or nil
   if not target_bucket then
     return false
   end
@@ -305,8 +304,7 @@ function M.on_gui_opened(event)
     return
   end
 
-  local raw_etype = entity_util.effective_type(entity)
-  local raw_map = entity_config.ENTITY_GUI_MAP[raw_etype] or entity_config.GENERIC_ON_OFF_GUI_MAP[raw_etype]
+  local raw_map = entity_config.get_cond_watch_mapping(entity)
   if raw_map then
     local on_off = entity_config.read_on_off_state(entity, raw_map)
     storage.open_cond_watch = storage.open_cond_watch or {}
@@ -668,7 +666,7 @@ function M.on_gui_hover(event)
       el.tags = new_tags
 
       local mapping, etype = entity_config.get_gui_mapping(entity)
-      if mapping and (etype == "logistic-container" or etype == "constant-combinator") then
+      if mapping and (mapping.has_requests or etype == "constant-combinator") then
         local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
         local rec = context_search.find_recipe_for_signal(
           entity,
@@ -676,7 +674,7 @@ function M.on_gui_hover(event)
           tags.sig_type --[[@as string]],
           tags.sig_name --[[@as string]],
           radius,
-          etype == "logistic-container"
+          mapping.has_requests == true
         )
         if rec then
           local selected_q = entity_util.get_player_quality(player)

@@ -7,5 +7,5 @@
   "dependencies": [
     "base >= 2.1"
   ],
-  "description": "Context-aware quick filters, logistic requests, combinator signals, and circuit/logistic conditions for inserters, pumps, loaders, splitters, requester/buffer chests, combinators, and wired entities, plus station fluid reservoir wiring checks."
+  "description": "Context-aware quick filters, logistic requests, combinator signals, and circuit/logistic conditions for inserters, pumps, loaders, splitters, logistic chests, combinators, and wired entities, plus station fluid reservoir wiring checks."
 }

@@ -36,7 +36,28 @@ M.GENERIC_ON_OFF_GUI_MAP = {
   ["rail-signal"] = { gui = defines.relative_gui_type.rail_signal_base_gui, mode = "both", generic = true, condition_only = true, enable_field = "close_signal" },
   ["rail-chain-signal"] = { gui = defines.relative_gui_type.rail_signal_base_gui, mode = "both", generic = true, condition_only = true, enable_field = "close_signal" },
   ["wall"] = { gui = defines.relative_gui_type.wall_gui, mode = "both", generic = true, condition_only = true, enable_field = "open_gate" },
+  ["land-mine"] = { gui = defines.relative_gui_type.generic_on_off_entity_gui, mode = "both", generic = true },
 }
+
+local LOGISTIC_CONTAINER_COND_MAP = {
+  condition_only = true,
+  enable_field = "circuit_condition_enabled",
+}
+
+--- Return the condition watch mapping for `entity`, or nil if it is not condition-watchable.
+---@param entity LuaEntity
+---@return table?
+function M.get_cond_watch_mapping(entity)
+  local etype = entity_util.effective_type(entity)
+  local mapping = M.ENTITY_GUI_MAP[etype] or M.GENERIC_ON_OFF_GUI_MAP[etype]
+  if mapping then
+    return mapping
+  end
+  if etype == "logistic-container" then
+    return LOGISTIC_CONTAINER_COND_MAP
+  end
+  return nil
+end
 
 --- Inspect circuit wire and logistic network connection state for an entity.
 ---@param entity LuaEntity
@@ -131,12 +152,49 @@ function M.get_gui_mapping(entity)
   end
   if etype == "logistic-container" then
     local proto = entity.type == "entity-ghost" and entity.ghost_prototype or entity.prototype
-    if proto and (proto.logistic_mode == "requester" or proto.logistic_mode == "buffer") then
+    local lmode = proto and proto.logistic_mode or nil
+    if lmode == "requester" or lmode == "buffer" then
       return {
         gui = defines.relative_gui_type.container_gui,
         mode = "item",
-        logistic_mode = proto.logistic_mode,
+        logistic_mode = lmode,
+        has_requests = true,
+        condition_only = true,
+        enable_field = "circuit_condition_enabled",
       }, etype
+    elseif lmode == "storage" then
+      local base_map = {
+        gui = defines.relative_gui_type.container_gui,
+        mode = "item",
+        logistic_mode = "storage",
+        condition_only = true,
+        enable_field = "circuit_condition_enabled",
+      }
+      if (entity.filter_slot_count or 0) <= 0 then
+        local on_off = M.read_on_off_state(entity, base_map)
+        if not on_off.is_connected then
+          return nil, etype
+        end
+        base_map.mode = "both"
+        base_map.generic = true
+        base_map.cond_target = on_off.cond_target
+      end
+      return base_map, etype
+    else
+      local base_map = {
+        gui = defines.relative_gui_type.container_gui,
+        mode = "both",
+        logistic_mode = lmode,
+        generic = true,
+        condition_only = true,
+        enable_field = "circuit_condition_enabled",
+      }
+      local on_off = M.read_on_off_state(entity, base_map)
+      if not on_off.is_connected then
+        return nil, etype
+      end
+      base_map.cond_target = on_off.cond_target
+      return base_map, etype
     end
   end
   local gmap = M.GENERIC_ON_OFF_GUI_MAP[etype]
@@ -179,7 +237,7 @@ function M.get_active_state(entity, etype, mapping, selected_q)
   local active_filters = {}
   local active_signals = {}
   local active_signal_set = {}
-  local can_slot_filter = (etype ~= "logistic-container")
+  local can_slot_filter = (etype ~= "logistic-container") or (mapping ~= nil and mapping.logistic_mode == "storage")
   local fcount = can_slot_filter and (entity.filter_slot_count or 0) or 0
   if fcount > 0 then
     for i = 1, fcount do
@@ -190,6 +248,9 @@ function M.get_active_state(entity, etype, mapping, selected_q)
       local fname = entity_util.extract_filter_name(raw)
       if fname then
         local fq = entity_util.extract_filter_quality(raw)
+        if etype == "logistic-container" and fq == nil then
+          fq = "normal"
+        end
         if not q_active or fq == target_q then
           active_filters[fname] = true
         end
@@ -218,7 +279,7 @@ function M.get_active_state(entity, etype, mapping, selected_q)
   end
 
   local active_requests = {}
-  if etype == "logistic-container" then
+  if mapping and mapping.has_requests then
     local ok, secs_obj = pcall(function() return entity.get_logistic_sections() end)
     if ok and secs_obj and secs_obj.valid and secs_obj.sections then
       for _, sec in ipairs(secs_obj.sections) do
@@ -314,7 +375,7 @@ function M.get_active_state(entity, etype, mapping, selected_q)
         end
       end
     end
-  elseif etype == "inserter" or etype == "pump" or etype == "loader" or etype == "loader-1x1" or (mapping and mapping.generic) then
+  elseif etype == "inserter" or etype == "pump" or etype == "loader" or etype == "loader-1x1" or etype == "logistic-container" or (mapping and mapping.generic) then
     local on_off = M.read_on_off_state(entity, mapping)
     circuit_connected = on_off.circuit_connected
     logistic_connected = on_off.logistic_connected
@@ -347,6 +408,7 @@ function M.supports_condition_ui(etype, mapping)
     or etype == "pump"
     or etype == "loader"
     or etype == "loader-1x1"
+    or etype == "logistic-container"
     or (mapping ~= nil and mapping.generic == true)
 end
 
@@ -365,7 +427,27 @@ end
 ---@return string?, string?
 function M.find_entity_first_item_filter(entity, etype)
   if etype == "logistic-container" then
-    return nil, nil
+    local proto = entity.type == "entity-ghost" and entity.ghost_prototype or entity.prototype
+    local lmode = proto and proto.logistic_mode or nil
+    if lmode == "requester" or lmode == "buffer" then
+      local ok, secs_obj = pcall(function() return entity.get_logistic_sections() end)
+      if ok and secs_obj and secs_obj.valid and secs_obj.sections then
+        for _, sec in ipairs(secs_obj.sections) do
+          if sec.active and sec.filters then
+            for _, flt in ipairs(sec.filters) do
+              if flt.value and (flt.value.type or "item") == "item" and flt.value.name
+                and flt.min and flt.min > 0
+              then
+                return flt.value.name, entity_util.extract_filter_quality(flt.value)
+              end
+            end
+          end
+        end
+      end
+      return nil, nil
+    elseif lmode ~= "storage" then
+      return nil, nil
+    end
   end
   local fcount = entity.filter_slot_count or 0
   for i = 1, fcount do
@@ -375,7 +457,11 @@ function M.find_entity_first_item_filter(entity, etype)
     end
     local fname = entity_util.extract_filter_name(raw)
     if fname then
-      return fname, entity_util.extract_filter_quality(raw)
+      local fq = entity_util.extract_filter_quality(raw)
+      if etype == "logistic-container" and fq == nil then
+        fq = "normal"
+      end
+      return fname, fq
     end
   end
   return nil, nil

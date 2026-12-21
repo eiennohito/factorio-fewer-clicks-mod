@@ -152,7 +152,8 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
   })
 
   local nearby_recipes = nil
-  local need_recipe_preview = (etype == "logistic-container" or etype == "constant-combinator")
+  local has_requests = (mapping ~= nil and mapping.has_requests == true)
+  local need_recipe_preview = (has_requests or etype == "constant-combinator")
   if need_recipe_preview then
     nearby_recipes = context_search.collect_nearby_recipes(entity, radius)
   end
@@ -198,7 +199,7 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
         player.force,
         cand.type,
         cand.name,
-        etype == "logistic-container"
+        has_requests
       )
       if rec then
         recipe_preview = tooltips.format_recipe_preview(rec, etype, selected_q, player.index, robot_stack)
@@ -473,7 +474,7 @@ function M.render(player, entity)
 
   local can_cond_ui = entity_config.supports_condition_ui(etype, mapping)
   local show_condition_bar = can_cond_ui and state.is_connected == true
-  local show_request_bar = (etype == "logistic-container")
+  local show_request_bar = (mapping.has_requests == true)
   local show_combinator_bar = (etype == "constant-combinator")
   local robot_stack = (show_request_bar or show_combinator_bar)
     and request_presets.get_robot_stack_size(entity, player.force)
@@ -518,6 +519,11 @@ function M.render(player, entity)
   end
 
   if show_condition_bar then
+    if show_request_bar then
+      local sep = frame.add({ type = "line", direction = "horizontal" })
+      sep.style.top_margin = 4
+      sep.style.bottom_margin = 2
+    end
     render_condition_bar(frame, player, entity, etype, state, selected_q)
   end
 

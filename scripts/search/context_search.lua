@@ -137,6 +137,45 @@ local function inspect_near_point(surface, pos, r, types, mode, add, role, seen_
   end
 end
 
+local function inspect_chest_neighbors(surface, entity, pos, mode, add, visit_direct, seen_direct_ents)
+  local box = entity.bounding_box
+  local far_types = (mode == "both") and DIRECT_NEIGHBOR_BOTH_TYPES or DIRECT_NEIGHBOR_ITEM_TYPES
+  local near_types = (mode == "both") and DIRECT_NEIGHBOR_BOTH_TYPES or DIRECT_NEIGHBOR_CHEST_TYPES
+  local nearby_inserters = surface.find_entities_filtered({
+    area = { { pos.x - 3.5, pos.y - 3.5 }, { pos.x + 3.5, pos.y + 3.5 } },
+    type = "inserter",
+  })
+  for _, ins in ipairs(nearby_inserters) do
+    local from_chest = (ins.pickup_target == entity)
+      or (ins.pickup_position and point_in_box(ins.pickup_position, box, 0.25))
+    local to_chest = (ins.drop_target == entity)
+      or (ins.drop_position and point_in_box(ins.drop_position, box, 0.25))
+
+    if from_chest or to_chest then
+      seen_direct_ents[entity_util.entity_key(ins)] = true
+      extractors.extract_existing_filters(ins, add, W.DIRECT_FILTER, "direct_filter")
+      if from_chest then
+        local drop = ins.drop_target
+        if drop and drop.valid and drop ~= entity then
+          visit_direct(drop, "drop")
+        elseif ins.drop_position then
+          inspect_near_point(surface, ins.drop_position, 0.7, far_types, mode, add, "drop", seen_direct_ents)
+        end
+      end
+      if to_chest then
+        local pickup = ins.pickup_target
+        if pickup and pickup.valid and pickup ~= entity then
+          visit_direct(pickup, "pickup")
+        elseif ins.pickup_position then
+          inspect_near_point(surface, ins.pickup_position, 0.7, far_types, mode, add, "pickup", seen_direct_ents)
+        end
+      end
+    end
+  end
+
+  inspect_near_point(surface, pos, 2.5, near_types, mode, add, nil, seen_direct_ents)
+end
+
 --- Record a recently used item or fluid into the player's MRU history.
 function M.record_recent(storage_tbl, player_index, sig_type, sig_name)
   sig_name = entity_util.extract_filter_name(sig_name)
@@ -254,40 +293,7 @@ function M.find_candidates(entity, mode, radius, max_count, recent_list, opts)
         inspect_near_point(surface, entity.drop_position, 0.7, DIRECT_NEIGHBOR_ITEM_TYPES, mode, add, "drop", seen_direct_ents)
       end
     elseif etype == "logistic-container" then
-      local box = entity.bounding_box
-      local nearby_inserters = surface.find_entities_filtered({
-        area = { { pos.x - 3.5, pos.y - 3.5 }, { pos.x + 3.5, pos.y + 3.5 } },
-        type = "inserter",
-      })
-      for _, ins in ipairs(nearby_inserters) do
-        local from_chest = (ins.pickup_target == entity)
-          or (ins.pickup_position and point_in_box(ins.pickup_position, box, 0.25))
-        local to_chest = (ins.drop_target == entity)
-          or (ins.drop_position and point_in_box(ins.drop_position, box, 0.25))
-
-        if from_chest or to_chest then
-          seen_direct_ents[entity_util.entity_key(ins)] = true
-          extractors.extract_existing_filters(ins, add, W.DIRECT_FILTER, "direct_filter")
-          if from_chest then
-            local drop = ins.drop_target
-            if drop and drop.valid and drop ~= entity then
-              visit_direct(drop, "drop")
-            elseif ins.drop_position then
-              inspect_near_point(surface, ins.drop_position, 0.7, DIRECT_NEIGHBOR_ITEM_TYPES, mode, add, "drop", seen_direct_ents)
-            end
-          end
-          if to_chest then
-            local pickup = ins.pickup_target
-            if pickup and pickup.valid and pickup ~= entity then
-              visit_direct(pickup, "pickup")
-            elseif ins.pickup_position then
-              inspect_near_point(surface, ins.pickup_position, 0.7, DIRECT_NEIGHBOR_ITEM_TYPES, mode, add, "pickup", seen_direct_ents)
-            end
-          end
-        end
-      end
-
-      inspect_near_point(surface, pos, 2.5, DIRECT_NEIGHBOR_CHEST_TYPES, mode, add, nil, seen_direct_ents)
+      inspect_chest_neighbors(surface, entity, pos, mode, add, visit_direct, seen_direct_ents)
     else
       inspect_near_point(surface, pos, 2.0, DIRECT_NEIGHBOR_ITEM_TYPES, mode, add, nil, seen_direct_ents)
     end
@@ -302,7 +308,11 @@ function M.find_candidates(entity, mode, radius, max_count, recent_list, opts)
     end
     inspect_near_point(surface, pos, 2.5, DIRECT_NEIGHBOR_FLUID_TYPES, mode, add, nil, seen_direct_ents)
   elseif mode == "both" then
-    inspect_near_point(surface, pos, 2.5, DIRECT_NEIGHBOR_BOTH_TYPES, mode, add, nil, seen_direct_ents)
+    if etype == "logistic-container" then
+      inspect_chest_neighbors(surface, entity, pos, mode, add, visit_direct, seen_direct_ents)
+    else
+      inspect_near_point(surface, pos, 2.5, DIRECT_NEIGHBOR_BOTH_TYPES, mode, add, nil, seen_direct_ents)
+    end
   end
 
   -- Tier 1.5: Entities wired onto the same red/green circuit network (bounded BFS).

@@ -5,6 +5,8 @@ local entity_util = require("scripts.common.entity_util")
 local value_spec = require("scripts.common.value_spec")
 local context_search = require("scripts.search.context_search")
 local reservoir_check = require("scripts.station.reservoir_check")
+local entity_config = require("scripts.gui.entity_config")
+local entity_actions = require("scripts.gui.entity_actions")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
 local request_expr = require("scripts.gui.request_expr")
@@ -433,8 +435,112 @@ local function run_synthetic_suite(stats)
   if sto_chest and prototypes.item["iron-plate"] then
     pcall(function() sto_chest.set_filter(1, "iron-plate") end)
   end
+  local sto_chest_wired = add({ name = "storage-chest", position = { -6, 4 } })
   local pp_chest = add({ name = "passive-provider-chest", position = { -4, 2 } })
+  local pp_chest_wired = add({ name = "passive-provider-chest", position = { -4, 4 } })
   local ap_chest = add({ name = "active-provider-chest", position = { -2, 2 } })
+  local ap_chest_wired = add({ name = "active-provider-chest", position = { -2, 4 } })
+  local req_chest_wired = add({ name = "requester-chest", position = { -4, 6 } })
+  local buf_chest_wired = add({ name = "buffer-chest", position = { -6, 6 } })
+  local mine_plain = add({ name = "land-mine", position = { 2, -6 } })
+  local mine_wired = add({ name = "land-mine", position = { 4, -6 } })
+  wire_red(comb, sto_chest_wired)
+  wire_red(comb, pp_chest_wired)
+  wire_red(comb, ap_chest_wired)
+  wire_red(comb, req_chest_wired)
+  wire_red(comb, buf_chest_wired)
+  wire_red(comb, mine_wired)
+
+  -- Direct entity_config / entity_actions checks for logistic chests and land-mine.
+  local function assert_cond_roundtrip(ent, label)
+    if not (ent and ent.valid) then
+      return
+    end
+    local map = entity_config.get_gui_mapping(ent)
+    assert(map ~= nil, "Expected gui mapping for wired " .. label)
+    local set_ok = entity_actions.set_entity_condition(ent, map, "circuit", "item", "iron-plate", ">", 5, "normal")
+    assert(set_ok, "set_entity_condition failed for " .. label)
+    local cb = ent.get_control_behavior() --[[@as any]]
+    assert(cb and cb.valid, "Missing control behavior after set_entity_condition on " .. label)
+    assert(cb.circuit_condition_enabled == true, "circuit_condition_enabled not true on " .. label)
+    assert(cb.circuit_condition and cb.circuit_condition.first_signal and cb.circuit_condition.first_signal.name == "iron-plate",
+      "circuit_condition.first_signal not written on " .. label)
+    entity_actions.clear_entity_condition(ent, map, "circuit")
+    assert(cb.circuit_condition_enabled == false, "circuit_condition_enabled not cleared on " .. label)
+    local cleared_sig = cb.circuit_condition and cb.circuit_condition.first_signal or nil
+    assert(cleared_sig == nil, "circuit_condition.first_signal not cleared on " .. label)
+  end
+
+  if sto_chest and sto_chest.valid then
+    local map, etype = entity_config.get_gui_mapping(sto_chest)
+    assert(map ~= nil and etype == "logistic-container" and map.logistic_mode == "storage", "Unwired storage-chest mapping mismatch")
+    assert(entity_config.get_cond_watch_mapping(sto_chest) ~= nil, "storage-chest missing cond_watch_mapping")
+    if prototypes.item["iron-plate"] and prototypes.item["copper-plate"] then
+      sto_chest.set_filter(1, nil)
+      assert(entity_actions.toggle_slot_filter(sto_chest, "logistic-container", "iron-plate", "normal") == true, "storage-chest set filter failed")
+      assert(entity_util.extract_filter_name(sto_chest.get_filter(1)) == "iron-plate", "storage-chest filter not iron-plate")
+      local first_name = entity_config.find_entity_first_item_filter(sto_chest, "logistic-container")
+      assert(first_name == "iron-plate", "find_entity_first_item_filter mismatch on storage-chest: " .. tostring(first_name))
+      -- 1-slot replacement in a single click.
+      assert(entity_actions.toggle_slot_filter(sto_chest, "logistic-container", "copper-plate", "normal") == true, "storage-chest replace filter failed")
+      assert(entity_util.extract_filter_name(sto_chest.get_filter(1)) == "copper-plate", "storage-chest filter did not replace with copper-plate")
+      -- Clicking active item toggles it off.
+      assert(entity_actions.toggle_slot_filter(sto_chest, "logistic-container", "copper-plate", "normal") == true, "storage-chest clear filter failed")
+      assert(sto_chest.get_filter(1) == nil, "storage-chest filter did not clear")
+      -- Restore iron-plate filter for downstream tests.
+      entity_actions.toggle_slot_filter(sto_chest, "logistic-container", "iron-plate", "normal")
+    end
+  end
+  if req_chest and req_chest.valid then
+    local map = entity_config.get_gui_mapping(req_chest)
+    assert(map ~= nil and map.has_requests == true, "requester-chest missing has_requests mapping")
+    if prototypes.item["iron-plate"] then
+      local secs = req_chest.get_logistic_sections()
+      if secs and secs.valid then
+        local sec = secs.sections[1] or secs.add_section()
+        if sec then
+          sec.set_slot(1, { value = { type = "item", name = "iron-plate", quality = "normal", comparator = "=" }, min = 10 })
+          local first_req = entity_config.find_entity_first_item_filter(req_chest, "logistic-container")
+          assert(first_req == "iron-plate", "find_entity_first_item_filter mismatch on requester-chest: " .. tostring(first_req))
+          sec.clear_slot(1)
+        end
+      end
+    end
+  end
+  if buf_chest and buf_chest.valid then
+    local map = entity_config.get_gui_mapping(buf_chest)
+    assert(map ~= nil and map.has_requests == true, "buffer-chest missing has_requests mapping")
+  end
+  if pp_chest and pp_chest.valid then
+    assert(entity_config.get_gui_mapping(pp_chest) == nil, "Unwired passive-provider-chest should have nil gui mapping")
+    assert(entity_config.get_cond_watch_mapping(pp_chest) ~= nil, "passive-provider-chest missing cond_watch_mapping")
+  end
+  if ap_chest and ap_chest.valid then
+    assert(entity_config.get_gui_mapping(ap_chest) == nil, "Unwired active-provider-chest should have nil gui mapping")
+    assert(entity_config.get_cond_watch_mapping(ap_chest) ~= nil, "active-provider-chest missing cond_watch_mapping")
+  end
+  if pp_chest_wired and pp_chest_wired.valid then
+    local map = entity_config.get_gui_mapping(pp_chest_wired)
+    assert(map ~= nil and map.generic == true, "Wired passive-provider-chest should have generic mapping")
+  end
+  if ap_chest_wired and ap_chest_wired.valid then
+    local map = entity_config.get_gui_mapping(ap_chest_wired)
+    assert(map ~= nil and map.generic == true, "Wired active-provider-chest should have generic mapping")
+  end
+  if mine_plain and mine_plain.valid then
+    assert(entity_config.get_gui_mapping(mine_plain) == nil, "Unwired land-mine should have nil gui mapping")
+    assert(entity_config.get_cond_watch_mapping(mine_plain) ~= nil, "land-mine missing cond_watch_mapping")
+  end
+  if mine_wired and mine_wired.valid then
+    local map = entity_config.get_gui_mapping(mine_wired)
+    assert(map ~= nil and map.generic == true, "Wired land-mine should have generic mapping")
+  end
+
+  assert_cond_roundtrip(sto_chest_wired, "storage-chest")
+  assert_cond_roundtrip(pp_chest_wired, "passive-provider-chest")
+  assert_cond_roundtrip(ap_chest_wired, "active-provider-chest")
+  assert_cond_roundtrip(req_chest_wired, "requester-chest")
+  assert_cond_roundtrip(buf_chest_wired, "buffer-chest")
 
   -- Combinators, splitter, lamp.
   local arith = add({ name = "arithmetic-combinator", position = { 5, 1 } })
@@ -459,8 +565,14 @@ local function run_synthetic_suite(stats)
     { req_chest, "item" },
     { buf_chest, "item" },
     { sto_chest, "item" },
-    { pp_chest, "item" },
-    { ap_chest, "item" },
+    { sto_chest_wired, "item" },
+    { pp_chest, "both" },
+    { pp_chest_wired, "both" },
+    { ap_chest, "both" },
+    { ap_chest_wired, "both" },
+    { req_chest_wired, "item" },
+    { buf_chest_wired, "item" },
+    { mine_wired, "both" },
     { comb, "both" },
     { arith, "both" },
     { decider, "both" },
@@ -489,6 +601,39 @@ local function run_synthetic_suite(stats)
   -- Interactive GUI verification if a player exists on the map.
   local player = game.players[1]
   if player and player.valid then
+    local function assert_panel_shape(ent, label, expect_panel, expect_cond, expect_req, expect_pick)
+      if not (ent and ent.valid) then
+        return
+      end
+      open_entity_gui(player, ent)
+      local panel = find_panel_elements(player)
+      if expect_panel then
+        assert(panel ~= nil and panel.valid, "Expected panel for " .. label)
+        local has_cond = find_first_action_el(player, "cond_preset_input") ~= nil
+        local has_req = find_first_action_el(player, "req_preset_input") ~= nil
+        local has_pick = find_first_action_el(player, "pick") ~= nil
+        assert(has_cond == expect_cond, string.format("Panel cond_preset_input mismatch for %s: expected %s got %s", label, tostring(expect_cond), tostring(has_cond)))
+        assert(has_req == expect_req, string.format("Panel req_preset_input mismatch for %s: expected %s got %s", label, tostring(expect_req), tostring(has_req)))
+        if expect_pick ~= nil then
+          assert(has_pick == expect_pick, string.format("Panel pick mismatch for %s: expected %s got %s", label, tostring(expect_pick), tostring(has_pick)))
+        end
+      else
+        assert(panel == nil, "Expected NO panel for " .. label)
+      end
+      close_entity_gui(player, ent)
+    end
+
+    assert_panel_shape(sto_chest, "unwired storage-chest", true, false, false, true)
+    assert_panel_shape(sto_chest_wired, "wired storage-chest", true, true, false, true)
+    assert_panel_shape(pp_chest, "unwired passive-provider-chest", false, false, false, nil)
+    assert_panel_shape(ap_chest, "unwired active-provider-chest", false, false, false, nil)
+    assert_panel_shape(pp_chest_wired, "wired passive-provider-chest", true, true, false, nil)
+    assert_panel_shape(ap_chest_wired, "wired active-provider-chest", true, true, false, nil)
+    assert_panel_shape(req_chest_wired, "wired requester-chest", true, true, true, nil)
+    assert_panel_shape(buf_chest_wired, "wired buffer-chest", true, true, true, nil)
+    assert_panel_shape(mine_plain, "unwired land-mine", false, false, false, nil)
+    assert_panel_shape(mine_wired, "wired land-mine", true, true, false, nil)
+
     for _, ent in ipairs(spawned) do
       if ent.valid and ent ~= asm and ent ~= tank then
         exercise_entity_gui(player, ent, stats, true)
