@@ -1,24 +1,55 @@
 # Fewer Clicks
 
-Adds a compact panel next to supported entity windows that surfaces items and fluids relevant to the surrounding factory and turns recurring filters, circuit/logistic conditions, and request/combinator amounts into one-click presets and formulas.
+Adds a compact side panel next to supported entity windows so you can configure filters, circuit/logistic conditions, logistic requests, and combinators without digging through the item picker or retyping the same numbers.
 
-Built primarily for complex overhauls with large item catalogs and multi-product/byproduct recipes (Pyanodons, Nullius, Space Exploration, Bob's/Angel's, etc.) and circuit-based train logistics (Cybersyn, LTN), where configuring filters, conditions, and station requests is routine work—and also handy for malls and circuit builds in vanilla or Space Age. Stays hidden when an entity has nothing to configure.
+Built primarily for complex overhauls with large item catalogs and multi-product/byproduct recipes (Pyanodons, Nullius, Space Exploration, Bob's/Angel's, etc.) and circuit-based train logistics (Cybersyn, LTN), where this configuration is routine work—and also handy for malls and circuit builds in vanilla or Space Age. Stays hidden when an entity has nothing to configure.
 
 ## Context suggestions
 
-Ranks items and fluids from connected machines and recipes, inserter pickup/drop targets, belts, pipes, storage tanks, circuit wires, nearby builds, existing filters, and recent picks. Hover an icon to see why it was suggested (plus a recipe-ingredient preview on requester/buffer chests and constant combinators), or press `Q` while hovering to pipette it. When the Quality mod is active, a quality bar appears at the top of the panel.
+Skips manual signal lookup by surfacing the items and fluids relevant to the build you are working on—from connected machines, belts, pipes, chests, circuit wires, nearby builds, and recent picks.
+
+- Hover any icon to see why it is suggested (and a recipe-ingredient preview on requester/buffer chests and constant combinators).
+- Press `Q` while hovering to pipette the item, fluid, or ghost directly from the panel.
+- Packed/compressed forms (Nullius boxing/gas compression, Deadlock stacking, etc.): instead of cluttering the grid with lookalike icons, icons show a small corner badge when an alternate form exists. Use `Alt+Click` to set the complementary form or `Alt+Q` to pipette it.
+- Quality: when the Quality mod is active, a quality selector appears at the top of the panel.
 
 ## Presets and formulas
 
-Conditions: save reusable rules like `<1x`, `<2s`, `<min(2r, s/2)`, `>=2`, `any<2x`, `all>0`, or `[signal-check]>=1` (`x` and `s` = item stack size, `r` = robot cargo size, `k`/`M`/`G`, arithmetic, `min`/`max`) and bind two favorites to `Shift+LMB` / `Shift+RMB` icon clicks. Selecting a preset on an empty entity only activates it; once a signal is selected, it evaluates and applies immediately.
+<!-- TODO: screenshot — wired inserter/chest showing condition preset chips and hovered icon tooltip with live formula substitution -->
 
-Request and combinator amounts: save expressions that scale per item and recipe—for example `min(2r + 1, s/2 + 1)` or `max(i, 2r, 10)` on requester/buffer chests, or `-10s`, `-max(10i, 5k, 10k/c)`, and `0` on constant combinators. Supports `s` (stack size), `r` (robot cargo size), `c` (recipe craft time in seconds on `RMB`, `1` on `LMB`), `i` (recipe ingredient count on `RMB`, `1` on `LMB`), `k`/`m`/`g`, `+ - * /`, parentheses, `min(...)`, and `max(...)`. Right-click any item on a requester/buffer chest or constant combinator to fill all of its recipe's ingredients at once, or click `Inputs` / `All` on a constant combinator to pull missing ingredients for a nearby crafting block.
+<!-- TODO: screenshot — requester chest or constant combinator showing hovered icon tooltip with LMB formula substitution and RMB recipe-ingredient preview -->
 
-Preset controls: press `Enter` or close the window to apply and save; `Esc` cancels. On chips: `LMB` apply/activate, `Shift+LMB` / `Shift+RMB` bind to icon clicks, `Ctrl+LMB` lock against eviction and removal, `Ctrl+RMB` remove.
+Save a condition or request amount once in the panel's input box to reuse it as a one-click chip.
 
-## Cybersyn / LTN station helpers
+Presets can use short variables (`s` for stack size, `r` for robot cargo size, `i` and `c` for recipe ingredient count and craft time) so one preset adapts automatically to whatever item or recipe you click. Hovering an icon previews the exact calculated value before you click.
 
-Constant combinators wired to Cybersyn 1/2 or LTN stations show total requested stacks (handling stacked vs. item-count signals and multiple combinators on the same wire) and warn in the panel and via map alert if a fluid request exceeds wired storage tank capacity.
+Keep one active preset for normal clicks and pin two favorites to `Shift+LMB` and `Shift+RMB`. See [Formula reference](#formula-reference) below for the full syntax and examples.
+
+## Cybersyn / LTN integration
+
+Adds tools for setting up and sanity-checking Cybersyn 2, Cybersyn 1, and LTN stations.
+
+### Populating station combinators
+
+- Quick signal entry and request presets: drop signals into a constant combinator in one click—either at `0` for fast manual tuning, or with saved item/fluid presets so no manual edits are needed.
+- Bulk ingredient fill: `RMB` any item or fluid to add all of its recipe's ingredients at once, or click `Inputs` / `All` to pull missing ingredients for a nearby crafting block.
+
+### Catching station mistakes
+
+<!-- TODO: screenshot — constant combinator wired to a station showing stack count summary and fluid reservoir warning -->
+
+- Station storage capacity check: shows total requested stacks live in the panel as you edit (across Cybersyn 2 stacked/item modes, Cybersyn 1, LTN, and multi-combinator stations) so you can see immediately whether a station's requests fit in its storage.
+- Fluid reservoir check: warns in the panel and raises a map alert when a fluid request exceeds wired storage tank capacity, including when no tank is wired.
+- Non-requestable signal check: highlights misleading signals that will not request items (some mods contain them), with one-click swap to the matching item/fluid or removal.
+
+### 32-bit train network mask editor
+
+<!-- TODO: screenshot — 32-bit network mask editor open beside a combinator with saved mask comments -->
+
+Stop converting 32-bit network masks to decimal or hex in your head. Wired station network signals (`signal-A`, `ltn-network-id`, etc.) are suggested automatically on constant and decider combinators.
+
+- `Alt+Click` any virtual signal (`Shift+Alt+Click` for decider `ELSE` outputs) to toggle individual bits, solo a bit, or edit hex/decimal directly alongside the combinator.
+- Save masks with comments (shared across your force) so network meanings are not forgotten. Saved comments also show up in icon and bit tooltips without opening the editor.
 
 ## Controls by entity
 
@@ -29,10 +60,56 @@ Constant combinators wired to Cybersyn 1/2 or LTN stations show total requested 
 | Pumps | `LMB` toggle fluid filter (or filter + circuit active preset when wired; `Shift+LMB` circuit LMB preset), `RMB` circuit active preset (`Shift+RMB` RMB preset), `Ctrl+RMB` clear |
 | Splitters | `LMB` toggle splitter filter (sets output priority if unset) |
 | Requester & buffer chests | `LMB` toggle active preset, `Shift+LMB` set LMB preset, `RMB` add recipe ingredients (active preset), `Shift+RMB` add recipe ingredients (RMB preset), `Ctrl+RMB` clear slot. Shows the condition bar when wired |
-| Constant combinators | Same icon clicks as requester/buffer chests (items and fluids, negative values and `0` allowed). Click `Inputs` / `All` to fill missing block ingredients |
+| Constant combinators | Same item/fluid clicks as requester/buffer chests (negative values and `0` allowed), plus `Inputs` / `All` block-ingredient buttons. On virtual signals: `Alt+Click` open 32-bit network mask editor, `LMB` toggle value, `Ctrl+RMB` clear |
 | Arithmetic combinators | `LMB` set 1st input (and output if empty), `RMB` set output, `Shift+RMB` set 2nd input |
-| Decider combinators | `LMB` add condition (or fill empty 1st condition), `RMB` add TRUE output, `Shift+RMB` add FALSE (`else`) output |
-| Any panel icon | Hover + `Q` (pipette) grabs the item, fluid, or ghost |
+| Decider combinators | `LMB` add condition (or fill empty 1st condition), `RMB` add TRUE output, `Shift+RMB` add FALSE (`else`) output. On virtual signals: `Alt+Click` edit constant TRUE output mask, `Shift+Alt+Click` edit constant `ELSE` output mask |
+| Any panel icon | `Alt+Click` use complementary packed/unpacked form (when available); hover + `Q` pipette item/fluid/ghost; hover + `Alt+Q` pipette complementary form |
+
+## Formula reference
+
+### Variables, units, and operators
+
+| Token | Meaning |
+| --- | --- |
+| `s` (or `x` in conditions) | Item stack size (unavailable in fluid-only presets) |
+| `r` | Logistic robot cargo size for the entity's force (unavailable in fluid-only presets) |
+| `i` | Recipe ingredient amount (`RMB` recipe-ingredient fill; `1` on `LMB`) |
+| `c` | Recipe craft time in seconds (`RMB` recipe-ingredient fill; `1` on `LMB`) |
+| `k`, `m`, `g` | SI suffixes: `1,000`, `1,000,000`, `1,000,000,000` (case-insensitive) |
+| `+`, `-`, `*`, `/`, `(...)` | Standard arithmetic; implicit multiplication is supported (`2r`, `0.5s`, `30i/c`, `2(r + 1)`) |
+| `min(...)`, `max(...)` | Minimum or maximum of one or more expressions |
+
+### Condition presets
+
+Format: `[optional signal] <comparator> <expression>`
+
+Supported comparators: `<`, `<=`, `>`, `>=`, `=`, `!=` (or `≠`, `≤`, `≥`).
+
+Optional leading signal: `any` (`signal-anything`), `all` (`signal-everything`), or a rich-text signal tag inserted with the input's icon selector (e.g. `[virtual-signal=signal-check]>=1`).
+
+Examples:
+
+- `<1x` or `<1s` — less than 1 stack of the picked item (e.g. `< 100` for iron plates, `< 50` for steel)
+- `<min(2r, s/2)` — less than two robot loads, capped at half a stack
+- `any<2x` — any signal below 2 stacks
+- `[virtual-signal=signal-check]>=1` — fixed virtual signal condition
+
+### Request and combinator presets
+
+Requester and buffer chests evaluate expressions to positive integers (rounded up, minimum `1`). Constant combinators allow negative integers and `0`, with separate preset rows for items and fluids.
+
+Examples:
+
+- `min(2r + 1, s/2 + 1)` — requester chest: two robot loads (+1), capped at half a stack (+1). With robot cargo `6` and stack size `50`, evaluates to `13`.
+- `max(i, 2r, 10)` — requester chest (`RMB` on a recipe): at least one craft's worth of each ingredient, two robot loads, or `10`, whichever is largest.
+- `-10s` — constant combinator (items): request 10 stacks (`-1000` for stack size `100`, `-500` for stack size `50`).
+- `-max(10i, 5k, 10k/c)` — constant combinator (fluids, `RMB` on a recipe): request the largest of 10 crafts, 5,000 fluid, or 10k divided by craft time.
+- `0` — constant combinator: insert a signal quickly for manual tuning.
+
+### Preset chip and input controls
+
+- Input box: press `Enter` or close the entity window to save and activate; press `Esc` to cancel.
+- Chips: `LMB` activate (and apply when a condition signal is already set), `Shift+LMB` pin to icon `Shift+LMB`, `Shift+RMB` pin to icon `Shift+RMB`, `Ctrl+LMB` lock so it is not replaced by newer presets, `Ctrl+RMB` remove.
 
 ## Settings
 
