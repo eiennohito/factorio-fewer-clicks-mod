@@ -14,12 +14,15 @@ local M = {}
 
 local function unpack_quality_sel(q_sel)
   if type(q_sel) == "table" then
-    local fq = q_sel.filter_quality
-    return fq, q_sel.filter_comparator or (fq and "=") or nil, q_sel.signal_quality or "normal"
+    local filter_any = q_sel.filter_any == true
+    if filter_any then
+      return nil, nil, q_sel.signal_quality or "normal", true
+    end
+    return q_sel.filter_quality or "normal", q_sel.filter_comparator or "=", q_sel.signal_quality or "normal", false
   elseif type(q_sel) == "string" and q_sel ~= "" then
-    return q_sel, "=", q_sel
+    return q_sel, "=", q_sel, false
   end
-  return nil, nil, "normal"
+  return "normal", "=", "normal", false
 end
 
 function M.toggle_slot_filter(entity, etype, sig_name, q_sel)
@@ -29,15 +32,23 @@ function M.toggle_slot_filter(entity, etype, sig_name, q_sel)
   end
 
   local q_active = entity_util.is_quality_mod_active()
-  local filter_q, filter_comp, signal_q = unpack_quality_sel(q_sel)
+  local filter_q, filter_comp, signal_q, filter_any = unpack_quality_sel(q_sel)
   local is_storage = (etype == "logistic-container")
-  local target_q = nil
-  local target_comp = nil
+  ---@type string?
+  local target_q = "normal"
+  ---@type string?
+  local target_comp = "="
   if is_storage then
     target_q = q_active and signal_q or "normal"
-  elseif q_active and filter_q then
-    target_q = filter_q
-    target_comp = filter_comp or "="
+    target_comp = nil
+  elseif q_active then
+    if filter_any then
+      target_q = nil
+      target_comp = nil
+    else
+      target_q = filter_q or "normal"
+      target_comp = filter_comp or "="
+    end
   end
 
   local found_idx = nil
@@ -65,6 +76,8 @@ function M.toggle_slot_filter(entity, etype, sig_name, q_sel)
       else
         remaining = remaining + 1
       end
+    elseif raw ~= nil then
+      remaining = remaining + 1
     elseif not first_empty then
       first_empty = i
     end
@@ -91,6 +104,80 @@ function M.toggle_slot_filter(entity, etype, sig_name, q_sel)
     end
   end
   return true
+end
+
+--- Toggle a plain quality-only (any-item) filter on comparator-capable ItemFilter entities.
+---@param entity LuaEntity?
+---@param etype string?
+---@param quality string?
+---@param comparator string?
+---@return boolean
+function M.toggle_quality_only_filter(entity, etype, quality, comparator)
+  if not (entity and entity.valid and etype and entity_util.is_quality_mod_active()
+    and type(quality) == "string" and prototypes.quality and prototypes.quality[quality])
+  then
+    return false
+  end
+  local target_comp = entity_util.canon_quality_comparator(comparator) or "="
+  if etype == "splitter" or etype == "lane-splitter" then
+    local cur_raw = entity.splitter_filter
+    if cur_raw ~= nil
+      and entity_util.extract_filter_name(cur_raw) == nil
+      and entity_util.extract_filter_quality(cur_raw) == quality
+      and entity_util.extract_filter_comparator(cur_raw) == target_comp
+    then
+      entity.splitter_filter = nil
+    else
+      if entity.splitter_output_priority == "none" then
+        entity.splitter_output_priority = "left"
+      end
+      entity.splitter_filter = { quality = quality, comparator = target_comp }
+    end
+    return true
+  end
+  if (etype == "inserter" or etype == "loader" or etype == "loader-1x1")
+    and (entity.filter_slot_count or 0) > 0
+  then
+    local fcount = entity.filter_slot_count or 0
+    local found_idx = nil
+    local first_empty = nil
+    local remaining = 0
+    for i = 1, fcount do
+      local ok, raw = pcall(function() return entity.get_filter(i) end)
+      if not ok then
+        return false
+      end
+      if raw ~= nil then
+        if entity_util.extract_filter_name(raw) == nil
+          and entity_util.extract_filter_quality(raw) == quality
+          and entity_util.extract_filter_comparator(raw) == target_comp
+          and not found_idx
+        then
+          found_idx = i
+        else
+          remaining = remaining + 1
+        end
+      elseif not first_empty then
+        first_empty = i
+      end
+    end
+    if found_idx then
+      entity.set_filter(found_idx, nil)
+      if etype == "inserter" and remaining == 0 then
+        entity.use_filters = false
+      end
+    else
+      local target_slot = first_empty or (fcount == 1 and 1 or nil)
+      if target_slot then
+        if etype == "inserter" then
+          entity.use_filters = true
+        end
+        entity.set_filter(target_slot, { quality = quality, comparator = target_comp })
+      end
+    end
+    return true
+  end
+  return false
 end
 
 function M.set_entity_condition(entity, mapping, cond_target, sig_type, sig_name, comparator, constant, quality)
@@ -421,9 +508,20 @@ local function pick_splitter(entity, sig_name, q_sel, is_left)
     return
   end
   local q_active = entity_util.is_quality_mod_active()
-  local filter_q, filter_comp = unpack_quality_sel(q_sel)
-  local target_q = (q_active and filter_q) or nil
-  local target_comp = (target_q ~= nil) and (filter_comp or "=") or nil
+  local filter_q, filter_comp, _, filter_any = unpack_quality_sel(q_sel)
+  ---@type string?
+  local target_q = "normal"
+  ---@type string?
+  local target_comp = "="
+  if q_active then
+    if filter_any then
+      target_q = nil
+      target_comp = nil
+    else
+      target_q = filter_q or "normal"
+      target_comp = filter_comp or "="
+    end
+  end
   local cur_raw = entity.splitter_filter
   local cur_name = entity_util.extract_filter_name(cur_raw)
   local cur_q = entity_util.extract_filter_quality(cur_raw)

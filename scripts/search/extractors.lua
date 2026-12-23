@@ -172,6 +172,11 @@ function M.extract_from_belts_with_neighbours(ent, add, direct_weight, neighbor_
             local fname = entity_util.extract_filter_name(raw)
             if fname then
               add("item", fname, W.DIRECT_FILTER, "direct_filter", entity_util.extract_filter_quality(raw), entity_util.extract_filter_comparator(raw))
+            else
+              local fq = entity_util.extract_filter_quality(raw)
+              if fq then
+                add("quality", nil, W.DIRECT_FILTER, "direct_filter", fq, entity_util.extract_filter_comparator(raw))
+              end
             end
           end
         end
@@ -293,6 +298,11 @@ function M.extract_existing_filters(ent, add, weight, context_kind)
       local fname = entity_util.extract_filter_name(raw)
       if fname then
         add("item", fname, weight, context_kind, entity_util.extract_filter_quality(raw), entity_util.extract_filter_comparator(raw))
+      elseif raw ~= nil then
+        local fq = entity_util.extract_filter_quality(raw)
+        if fq then
+          add("quality", nil, weight, context_kind, fq, entity_util.extract_filter_comparator(raw))
+        end
       end
     end
   end
@@ -301,6 +311,11 @@ function M.extract_existing_filters(ent, add, weight, context_kind)
     local fname = entity_util.extract_filter_name(raw)
     if fname then
       add("item", fname, weight, context_kind, entity_util.extract_filter_quality(raw), entity_util.extract_filter_comparator(raw))
+    else
+      local fq = entity_util.extract_filter_quality(raw)
+      if fq then
+        add("quality", nil, weight, context_kind, fq, entity_util.extract_filter_comparator(raw))
+      end
     end
   end
   if etype == "arithmetic-combinator" then

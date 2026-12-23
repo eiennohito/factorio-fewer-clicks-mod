@@ -13,7 +13,7 @@ Skips manual signal lookup by surfacing the items and fluids relevant to the bui
 - Hover any icon to see why it is suggested (and a recipe-ingredient preview on requester/buffer chests and constant combinators).
 - Press `Q` while hovering to pipette the item, fluid, or ghost directly from the panel.
 - Packed/compressed forms (Nullius boxing/gas compression, Deadlock stacking, etc.): instead of cluttering the grid with lookalike icons, icons show a small corner badge when an alternate form exists. Use `Alt+Click` to set the complementary form or `Alt+Q` to pipette it.
-- Quality support: when the Quality mod is active, a collapsible quality section at the bottom of the panel provides quality tiers, filter comparators, and saved quality presets per entity—defaulting to any quality on item filters and staying collapsed outside quality builds.
+- Quality support: when the Quality mod is active, a collapsible quality section at the bottom of the panel provides quality tiers, filter comparators, an optional any-quality mode for item filters, plain quality (any-item) filters (`Shift+LMB` or `RMB` a quality tier or saved preset, or click `Filter`), and saved quality presets per entity—defaulting to plain normal quality and staying collapsed outside quality builds.
 
 ## Presets and formulas
 

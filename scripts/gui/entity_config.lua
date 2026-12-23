@@ -233,13 +233,22 @@ end
 ---@return table
 function M.get_active_state(entity, etype, mapping, q_sel)
   local q_active = entity_util.is_quality_mod_active()
-  local filter_q = nil
-  local filter_comp = nil
+  ---@type string?
+  local filter_q = "normal"
+  ---@type string?
+  local filter_comp = "="
+  local filter_any = false
   local signal_q = "normal"
   if q_active then
     if type(q_sel) == "table" then
-      filter_q = q_sel.filter_quality
-      filter_comp = q_sel.filter_comparator or (filter_q and "=") or nil
+      filter_any = q_sel.filter_any == true
+      if filter_any then
+        filter_q = nil
+        filter_comp = nil
+      else
+        filter_q = q_sel.filter_quality or "normal"
+        filter_comp = q_sel.filter_comparator or "="
+      end
       signal_q = q_sel.signal_quality or "normal"
     elseif type(q_sel) == "string" and q_sel ~= "" then
       filter_q = q_sel
@@ -249,6 +258,7 @@ function M.get_active_state(entity, etype, mapping, q_sel)
   end
   local has_non_default_quality = false
   local active_filters = {}
+  local active_quality_filters = {}
   local active_signals = {}
   local active_signal_set = {}
   local can_slot_filter = (etype ~= "logistic-container") or (mapping ~= nil and mapping.logistic_mode == "storage")
@@ -272,12 +282,19 @@ function M.get_active_state(entity, etype, mapping, q_sel)
             active_filters[fname] = true
           end
         else
-          if entity_util.is_non_default_quality(fq, fcomp) then
+          if (q_active and fq == nil) or entity_util.is_non_default_quality(fq, fcomp) then
             has_non_default_quality = true
           end
           if not q_active or (fq == filter_q and (filter_q == nil or fcomp == filter_comp)) then
             active_filters[fname] = true
           end
+        end
+      elseif raw ~= nil and etype ~= "logistic-container" then
+        local fq = entity_util.extract_filter_quality(raw)
+        local fcomp = entity_util.extract_filter_comparator(raw)
+        if fq then
+          has_non_default_quality = true
+          active_quality_filters[(fcomp or "=") .. "/" .. fq] = true
         end
       end
     end
@@ -289,11 +306,18 @@ function M.get_active_state(entity, etype, mapping, q_sel)
     if fname then
       local fq = entity_util.extract_filter_quality(raw)
       local fcomp = entity_util.extract_filter_comparator(raw)
-      if entity_util.is_non_default_quality(fq, fcomp) then
+      if (q_active and fq == nil) or entity_util.is_non_default_quality(fq, fcomp) then
         has_non_default_quality = true
       end
       if not q_active or (fq == filter_q and (filter_q == nil or fcomp == filter_comp)) then
         active_filters[fname] = true
+      end
+    else
+      local fq = entity_util.extract_filter_quality(raw)
+      local fcomp = entity_util.extract_filter_comparator(raw)
+      if fq then
+        has_non_default_quality = true
+        active_quality_filters[(fcomp or "=") .. "/" .. fq] = true
       end
     end
   end
@@ -458,6 +482,7 @@ function M.get_active_state(entity, etype, mapping, q_sel)
 
   return {
     active_filters = active_filters,
+    active_quality_filters = active_quality_filters,
     active_requests = active_requests,
     active_signals = active_signals,
     active_signal_set = active_signal_set,

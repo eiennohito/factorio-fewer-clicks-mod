@@ -7,11 +7,14 @@ local M = {}
 M.MAX_ENTITY_HISTORY = 100
 M.MAX_QUALITY_PRESETS = 12
 M.COMPARATORS = { "=", "<", "≤", ">", "≥", "≠" }
+M.ANY_QUALITY = "__any__"
 
 local CLICK_ACTIONS = {
   quality_toggle_expand = true,
   quality_set_comparator = true,
   quality_set_tier = true,
+  quality_set_any = true,
+  quality_toggle_filter = true,
   quality_select_preset = true,
   quality_save_preset = true,
 }
@@ -124,8 +127,9 @@ function M.get_entity_selection(player, entity, etype, mapping, has_nearby_quali
     return {
       quality = nil,
       comparator = "=",
-      filter_quality = nil,
-      filter_comparator = nil,
+      filter_quality = "normal",
+      filter_comparator = "=",
+      filter_any = false,
       signal_quality = "normal",
       expanded = false,
       in_history = false,
@@ -137,8 +141,13 @@ function M.get_entity_selection(player, entity, etype, mapping, has_nearby_quali
   local force = player and player.valid and player.force or nil
   local entry = player_index and M.get_entity_entry(player_index, entity) or nil
 
+  local supports_comp = (entity and etype) and M.supports_quality_comparator(entity, etype, mapping) or false
   local q = entry and entry.quality or nil
-  if q ~= nil then
+  if q == M.ANY_QUALITY then
+    if not supports_comp then
+      q = nil
+    end
+  elseif q ~= nil then
     if not (prototypes.quality and prototypes.quality[q]) then
       q = nil
     elseif force and force.valid and not force.is_quality_unlocked(q) then
@@ -146,9 +155,9 @@ function M.get_entity_selection(player, entity, etype, mapping, has_nearby_quali
     end
   end
 
-  local supports_comp = (entity and etype) and M.supports_quality_comparator(entity, etype, mapping) or false
   local raw_comp = (entry and entity_util.canon_quality_comparator(entry.comparator)) or "="
   local comp = supports_comp and raw_comp or "="
+  local is_any = (q == M.ANY_QUALITY)
 
   local expanded
   if entry ~= nil and entry.expanded ~= nil then
@@ -159,12 +168,20 @@ function M.get_entity_selection(player, entity, etype, mapping, has_nearby_quali
     expanded = has_nearby_quality == true
   end
 
+  local filter_q = nil
+  local filter_comp = nil
+  if not is_any then
+    filter_q = q or "normal"
+    filter_comp = q and comp or "="
+  end
+
   return {
     quality = q,
     comparator = comp,
-    filter_quality = q,
-    filter_comparator = q and comp or nil,
-    signal_quality = q or "normal",
+    filter_quality = filter_q,
+    filter_comparator = filter_comp,
+    filter_any = is_any,
+    signal_quality = (not is_any and q) or "normal",
     expanded = expanded,
     in_history = entry ~= nil,
     supports_comparator = supports_comp,
@@ -187,16 +204,26 @@ function M.get_presets(player, supports_comparator)
   local out = {}
   for i, p in ipairs(list) do
     local q = p and p.quality
-    local comp = entity_util.canon_quality_comparator(p and p.comparator) or "="
-    if q and prototypes.quality and prototypes.quality[q]
-      and (not (force and force.valid) or force.is_quality_unlocked(q))
-      and (supports_comparator or comp == "=")
-    then
-      out[#out + 1] = {
-        index = i,
-        quality = q,
-        comparator = comp,
-      }
+    if q == M.ANY_QUALITY then
+      if supports_comparator then
+        out[#out + 1] = {
+          index = i,
+          quality = M.ANY_QUALITY,
+          comparator = "=",
+        }
+      end
+    else
+      local comp = entity_util.canon_quality_comparator(p and p.comparator) or "="
+      if q and prototypes.quality and prototypes.quality[q]
+        and (not (force and force.valid) or force.is_quality_unlocked(q))
+        and (supports_comparator or comp == "=")
+      then
+        out[#out + 1] = {
+          index = i,
+          quality = q,
+          comparator = comp,
+        }
+      end
     end
   end
   return out
@@ -213,7 +240,7 @@ function M.save_current_preset(player, entity, etype, mapping)
   if not sel.quality then
     return false
   end
-  local comp = sel.supports_comparator and sel.comparator or "="
+  local comp = (sel.supports_comparator and not sel.filter_any) and sel.comparator or "="
   storage.quality_presets = storage.quality_presets or {}
   local list = storage.quality_presets[player.index]
   if not list then
@@ -254,6 +281,7 @@ function M.handles_click_action(action)
 end
 
 --- Handle a click on any element inside the collapsible quality section.
+--- Returns `{ quality, comparator }` when a quality-only (any-item) filter should be toggled.
 ---@param player LuaPlayer
 ---@param entity LuaEntity
 ---@param etype string
@@ -261,6 +289,7 @@ end
 ---@param action string
 ---@param tags table
 ---@param event EventData.on_gui_click
+---@return { quality: string, comparator: string }?
 function M.on_gui_click(player, entity, etype, mapping, action, tags, event)
   if action == "quality_toggle_expand" then
     touch_entity_entry(player.index, entity, function(entry)
@@ -270,28 +299,72 @@ function M.on_gui_click(player, entity, etype, mapping, action, tags, event)
     local comp = entity_util.canon_quality_comparator(tags.comparator) or "="
     touch_entity_entry(player.index, entity, function(entry)
       entry.comparator = comp
+      if entry.quality == M.ANY_QUALITY then
+        entry.quality = nil
+      end
       entry.expanded = true
     end)
-  elseif action == "quality_set_tier" then
-    local q = tags.quality --[[@as string?]]
-    if q and prototypes.quality and prototypes.quality[q] then
+  elseif action == "quality_set_any" then
+    if M.supports_quality_comparator(entity, etype, mapping) then
       touch_entity_entry(player.index, entity, function(entry)
-        if entry.quality == q then
+        if entry.quality == M.ANY_QUALITY then
           entry.quality = nil
         else
-          entry.quality = q
+          entry.quality = M.ANY_QUALITY
         end
         entry.expanded = true
       end)
     end
+  elseif action == "quality_set_tier" then
+    local q = tags.quality --[[@as string?]]
+    if q and prototypes.quality and prototypes.quality[q] then
+      local is_filter_click = (event.button == defines.mouse_button_type.right and not event.control)
+        or (event.button == defines.mouse_button_type.left and event.shift)
+      if is_filter_click and M.supports_quality_comparator(entity, etype, mapping) then
+        local sel = M.get_entity_selection(player, entity, etype, mapping)
+        local comp = (not sel.filter_any and sel.comparator) or "="
+        return { quality = q, comparator = comp }
+      elseif event.button == defines.mouse_button_type.left and not event.shift then
+        touch_entity_entry(player.index, entity, function(entry)
+          if entry.quality == q then
+            entry.quality = nil
+          else
+            entry.quality = q
+          end
+          entry.expanded = true
+        end)
+      end
+    end
   elseif action == "quality_select_preset" then
     local idx = tags.index --[[@as integer?]]
+    local is_filter_click = (event.button == defines.mouse_button_type.right and not event.control)
+      or (event.button == defines.mouse_button_type.left and event.shift)
     if event.control and event.button == defines.mouse_button_type.right then
       M.remove_preset(player.index, idx)
-    elseif event.button == defines.mouse_button_type.left then
+    elseif is_filter_click and M.supports_quality_comparator(entity, etype, mapping) then
       local list = storage.quality_presets and storage.quality_presets[player.index]
       local p = list and idx and list[idx] or nil
-      if p and p.quality and prototypes.quality and prototypes.quality[p.quality] then
+      if p and p.quality and p.quality ~= M.ANY_QUALITY and prototypes.quality and prototypes.quality[p.quality] then
+        return {
+          quality = p.quality,
+          comparator = entity_util.canon_quality_comparator(p.comparator) or "=",
+        }
+      end
+    elseif event.button == defines.mouse_button_type.left and not event.shift then
+      local list = storage.quality_presets and storage.quality_presets[player.index]
+      local p = list and idx and list[idx] or nil
+      if p and p.quality == M.ANY_QUALITY then
+        if M.supports_quality_comparator(entity, etype, mapping) then
+          touch_entity_entry(player.index, entity, function(entry)
+            if entry.quality == M.ANY_QUALITY then
+              entry.quality = nil
+            else
+              entry.quality = M.ANY_QUALITY
+            end
+            entry.expanded = true
+          end)
+        end
+      elseif p and p.quality and prototypes.quality and prototypes.quality[p.quality] then
         local comp = entity_util.canon_quality_comparator(p.comparator) or "="
         touch_entity_entry(player.index, entity, function(entry)
           local cur_comp = entity_util.canon_quality_comparator(entry.comparator) or "="
@@ -305,9 +378,19 @@ function M.on_gui_click(player, entity, etype, mapping, action, tags, event)
         end)
       end
     end
+  elseif action == "quality_toggle_filter" then
+    if event.button == defines.mouse_button_type.left
+      and M.supports_quality_comparator(entity, etype, mapping)
+    then
+      local sel = M.get_entity_selection(player, entity, etype, mapping)
+      if sel.quality ~= nil and not sel.filter_any then
+        return { quality = sel.quality, comparator = sel.comparator }
+      end
+    end
   elseif action == "quality_save_preset" then
     M.save_current_preset(player, entity, etype, mapping)
   end
+  return nil
 end
 
 return M

@@ -169,7 +169,11 @@ end
 ---@param f any
 ---@return string?
 function M.extract_filter_comparator(f)
-  if type(f) ~= "table" or f.quality == nil then
+  local t = type(f)
+  if t == "string" or t == "userdata" then
+    return "="
+  end
+  if t ~= "table" or f.quality == nil then
     return nil
   end
   if type(f.comparator) == "string" then

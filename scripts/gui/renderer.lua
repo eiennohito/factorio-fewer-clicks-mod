@@ -105,20 +105,31 @@ function M.update_station_section(player, summary, prob)
   return true
 end
 
-local function render_quality_section(frame, player, entity, etype, mapping, unlocked_qualities, q_sel, has_non_default_quality)
+local function render_quality_section(frame, player, entity, etype, mapping, unlocked_qualities, q_sel, state)
   if #unlocked_qualities <= 1 then
     return
   end
 
-  local sep = frame.add({ type = "line", direction = "horizontal" })
-  sep.style.top_margin = 4
-  sep.style.bottom_margin = 2
+  local has_non_default_quality = state and state.has_non_default_quality == true
+  local active_q_filters = state and state.active_quality_filters or nil
+  local rmb_comp = (not q_sel.filter_any and q_sel.comparator) or "="
+
+  if #frame.children > 0 then
+    local sep = frame.add({ type = "line", direction = "horizontal" })
+    sep.style.top_margin = 4
+    sep.style.bottom_margin = 2
+  end
 
   local chevron = q_sel.expanded and "[img=utility/collapse]" or "[img=utility/expand]"
   local header_caption
   if q_sel.quality ~= nil then
-    local q_tag = "[quality=" .. q_sel.quality .. "]"
-    local active_text = q_sel.supports_comparator and (q_sel.comparator .. " " .. q_tag) or q_tag
+    local active_text
+    if q_sel.filter_any then
+      active_text = "[img=utility/any_quality]"
+    else
+      local q_tag = "[quality=" .. q_sel.quality .. "]"
+      active_text = q_sel.supports_comparator and (q_sel.comparator .. " " .. q_tag) or q_tag
+    end
     if q_sel.expanded then
       header_caption = { "fewer-clicks.quality-header-active-expanded", chevron, active_text }
     else
@@ -172,31 +183,39 @@ local function render_quality_section(frame, player, entity, etype, mapping, unl
       cbtn.style.right_padding = 2
       cbtn.style.top_padding = 0
       cbtn.style.bottom_padding = 0
-      if q_sel.comparator == comp then
+      if not q_sel.filter_any and q_sel.comparator == comp then
         cbtn.toggled = true
       end
     end
   end
 
-  -- Row 2: Unlocked quality tiers (modded-safe wrapping 5-column table).
+  -- Row 2: Unlocked quality tiers (modded-safe wrapping table) + Any on ItemFilter entities.
+  local col_count = q_sel.supports_comparator and 6 or 5
+  local tier_btn_size = q_sel.supports_comparator and 25 or 26
   local q_tbl = frame.add({
     type = "table",
-    column_count = 5,
+    column_count = col_count,
   })
   q_tbl.style.top_margin = 2
   q_tbl.style.horizontal_spacing = 2
   q_tbl.style.vertical_spacing = 2
   for _, q in ipairs(unlocked_qualities) do
     local sp = "quality/" .. q.name
+    local is_qfilter_active = q_sel.supports_comparator
+      and active_q_filters ~= nil
+      and active_q_filters[rmb_comp .. "/" .. q.name] == true
+    local q_tip = q_sel.supports_comparator
+      and { "fewer-clicks.quality-tier-tooltip-filter", q.localised_name, rmb_comp }
+      or { "fewer-clicks.quality-tier-tooltip", q.localised_name }
     if helpers.is_valid_sprite_path(sp) then
       local qbtn = q_tbl.add({
         type = "sprite-button",
         sprite = sp,
-        style = "slot_button",
-        tooltip = { "fewer-clicks.quality-tier-tooltip", q.localised_name },
+        style = is_qfilter_active and "yellow_slot_button" or "slot_button",
+        tooltip = q_tip,
         tags = { mod = "fewer-clicks", action = "quality_set_tier", quality = q.name },
       })
-      qbtn.style.size = 26
+      qbtn.style.size = tier_btn_size
       if q_sel.quality == q.name then
         qbtn.toggled = true
       end
@@ -204,9 +223,33 @@ local function render_quality_section(frame, player, entity, etype, mapping, unl
       make_chip_button(
         q_tbl,
         q.localised_name,
-        { "fewer-clicks.quality-tier-tooltip", q.localised_name },
+        q_tip,
         { mod = "fewer-clicks", action = "quality_set_tier", quality = q.name },
         q_sel.quality == q.name
+      )
+    end
+  end
+  if q_sel.supports_comparator then
+    local any_sp = "utility/any_quality"
+    if helpers.is_valid_sprite_path(any_sp) then
+      local abtn = q_tbl.add({
+        type = "sprite-button",
+        sprite = any_sp,
+        style = "slot_button",
+        tooltip = { "fewer-clicks.quality-any-tooltip" },
+        tags = { mod = "fewer-clicks", action = "quality_set_any" },
+      })
+      abtn.style.size = tier_btn_size
+      if q_sel.filter_any == true then
+        abtn.toggled = true
+      end
+    else
+      make_chip_button(
+        q_tbl,
+        { "fewer-clicks.quality-any-name" },
+        { "fewer-clicks.quality-any-tooltip" },
+        { mod = "fewer-clicks", action = "quality_set_any" },
+        q_sel.filter_any == true
       )
     end
   end
@@ -221,16 +264,29 @@ local function render_quality_section(frame, player, entity, etype, mapping, unl
   p_tbl.style.horizontal_spacing = 2
   p_tbl.style.vertical_spacing = 2
   for _, p in ipairs(presets) do
-    local q_proto = prototypes.quality and prototypes.quality[p.quality]
-    local q_label = q_proto and q_proto.localised_name or p.quality
-    local q_tag = "[quality=" .. p.quality .. "]"
-    local cap = q_sel.supports_comparator and (p.comparator .. " " .. q_tag) or q_tag
-    local is_active = (q_sel.quality == p.quality)
-      and (not q_sel.supports_comparator or q_sel.comparator == p.comparator)
+    local cap
+    local tip
+    local is_active
+    if p.quality == quality_state.ANY_QUALITY then
+      cap = "[img=utility/any_quality]"
+      tip = { "fewer-clicks.quality-preset-tooltip", "", { "fewer-clicks.quality-any-name" } }
+      is_active = (q_sel.filter_any == true)
+    else
+      local q_proto = prototypes.quality and prototypes.quality[p.quality]
+      local q_label = q_proto and q_proto.localised_name or p.quality
+      local q_tag = "[quality=" .. p.quality .. "]"
+      cap = q_sel.supports_comparator and (p.comparator .. " " .. q_tag) or q_tag
+      tip = q_sel.supports_comparator
+        and { "fewer-clicks.quality-preset-tooltip-filter", p.comparator .. " ", q_label }
+        or { "fewer-clicks.quality-preset-tooltip", "", q_label }
+      is_active = (not q_sel.filter_any)
+        and (q_sel.quality == p.quality)
+        and (not q_sel.supports_comparator or q_sel.comparator == p.comparator)
+    end
     make_chip_button(
       p_tbl,
       cap,
-      { "fewer-clicks.quality-preset-tooltip", q_sel.supports_comparator and (p.comparator .. " ") or "", q_label },
+      tip,
       { mod = "fewer-clicks", action = "quality_select_preset", index = p.index },
       is_active
     )
@@ -243,6 +299,28 @@ local function render_quality_section(frame, player, entity, etype, mapping, unl
     false
   )
   save_btn.enabled = (q_sel.quality ~= nil)
+  if q_sel.supports_comparator then
+    local can_apply = (q_sel.quality ~= nil and not q_sel.filter_any)
+    local apply_active = can_apply
+      and active_q_filters ~= nil
+      and active_q_filters[q_sel.comparator .. "/" .. q_sel.quality] == true
+    local apply_tip
+    if can_apply then
+      local q_proto = prototypes.quality and prototypes.quality[q_sel.quality]
+      local q_label = q_proto and q_proto.localised_name or q_sel.quality
+      apply_tip = { "fewer-clicks.quality-apply-filter-tooltip", q_sel.comparator, q_label }
+    else
+      apply_tip = { "fewer-clicks.quality-apply-filter-disabled-tooltip" }
+    end
+    local apply_btn = make_chip_button(
+      p_tbl,
+      { "fewer-clicks.quality-apply-filter-caption" },
+      apply_tip,
+      { mod = "fewer-clicks", action = "quality_toggle_filter" },
+      apply_active
+    )
+    apply_btn.enabled = can_apply
+  end
 end
 
 local function render_candidate_grid(frame, player, entity, etype, mapping, state, candidates, active_sig, active_sig_name, selected_q, radius, robot_stack, has_warning)
@@ -721,7 +799,9 @@ function M.render(player, entity)
     and not show_request_bar
     and not show_combinator_bar
     and not next(state.active_filters)
+    and not next(state.active_quality_filters)
     and not next(state.active_signal_set)
+    and not (#unlocked_qualities > 1 and q_sel.supports_comparator and q_sel.expanded)
     and not (all_ing and #all_ing > 0)
     and not station_summary
     and not reservoir_prob
@@ -763,7 +843,7 @@ function M.render(player, entity)
     render_condition_bar(frame, player, entity, etype, state, selected_q)
   end
 
-  render_quality_section(frame, player, entity, etype, mapping, unlocked_qualities, q_sel, state.has_non_default_quality)
+  render_quality_section(frame, player, entity, etype, mapping, unlocked_qualities, q_sel, state)
 
   return { rendered = true, has_station = has_station, station_sig = station_sig }
 end

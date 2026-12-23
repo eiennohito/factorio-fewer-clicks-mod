@@ -83,6 +83,12 @@ function M.make_collector(mode, max_count, allow_virtual, complementary_fn)
   end
 
   local function add(sig_type, sig_name, weight, context_kind, sig_quality, sig_comp)
+    if sig_type == "quality" then
+      if type(sig_quality) == "string" and sig_quality ~= "" then
+        has_quality = true
+      end
+      return
+    end
     sig_name = entity_util.extract_filter_name(sig_name)
     if not sig_name or not is_allowed_type_name(sig_type, sig_name) then
       return

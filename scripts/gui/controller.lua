@@ -530,7 +530,10 @@ function M.on_gui_click(event)
     entity_actions.handle_pick(player, entity, etype, mapping, tags, event)
     entity_actions.update_open_cond_snapshot(player, entity, etype, mapping)
   elseif quality_state.handles_click_action(action --[[@as string?]]) then
-    quality_state.on_gui_click(player, entity, etype, mapping, action --[[@as string]], tags, event)
+    local q_filter = quality_state.on_gui_click(player, entity, etype, mapping, action --[[@as string]], tags, event)
+    if q_filter then
+      entity_actions.toggle_quality_only_filter(entity, etype, q_filter.quality, q_filter.comparator)
+    end
   elseif action == "add_block_ingredients" and etype == "constant-combinator" then
     local preset_mode = (event.shift and event.button == defines.mouse_button_type.right and "b")
       or (event.shift and "a")
