@@ -1,0 +1,6 @@
+{
+  "description": "Base Factorio + Cybersyn 2 (station combinators & masks)",
+  "dlcs": false,
+  "mods": ["cybersyn2"],
+  "config_change": true
+}

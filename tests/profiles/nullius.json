@@ -1,0 +1,6 @@
+{
+  "description": "Nullius overhaul (packing/compression graph)",
+  "dlcs": false,
+  "mods": ["nullius"],
+  "config_change": true
+}

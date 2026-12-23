@@ -213,7 +213,7 @@ def setup_nillus_mods(run_dir: Path, paths: dict[str, str]) -> Path:
 
     for e in raw.get("mods", []):
         m = e.get("name", "")
-        if m in ("fc-save-inspector", HARNESS_MOD, "workspace-smoke-harness"):
+        if m in ("fc-save-inspector", HARNESS_MOD, "workspace-smoke-harness", "workspace-test-harness", "workspace-test-config", "workspace-config-bump"):
             continue
         seen.add(m)
         if m == "fewer-clicks":

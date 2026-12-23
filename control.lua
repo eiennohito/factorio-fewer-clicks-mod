@@ -114,6 +114,16 @@ remote.add_interface("fewer-clicks", {
   end,
 })
 
-if script.active_mods["workspace-smoke-harness"] then
-  require("tests.smoke")
+if script.active_mods["workspace-test-harness"] and pcall(require, "tests.manifest") then
+  require("__workspace-test-harness__.runner").register({
+    mod_name = "fewer-clicks",
+    tag = "FC-TEST",
+    extra_summary = function()
+      return string.format(
+        "quality=%s nullius=%s",
+        tostring(script.active_mods["quality"] ~= nil),
+        tostring(script.active_mods["nullius"] ~= nil)
+      )
+    end,
+  })
 end

@@ -143,6 +143,9 @@ function M.parse_dec(str)
 end
 
 local function find_virtual_signal_section(entity, sig_name)
+  if not (entity and entity.valid and entity_util.effective_type(entity) == "constant-combinator") then
+    return nil, nil, nil
+  end
   local ok_cb, cb = pcall(function() return entity.get_control_behavior() end)
   if not (ok_cb and cb and cb.valid and cb.sections) then
     return nil, nil, nil

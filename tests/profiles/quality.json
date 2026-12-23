@@ -1,0 +1,6 @@
+{
+  "description": "Factorio with Quality DLC (quality filters, presets, LRU)",
+  "dlcs": ["quality"],
+  "mods": [],
+  "config_change": true
+}
