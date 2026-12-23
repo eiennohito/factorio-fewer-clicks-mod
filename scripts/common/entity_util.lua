@@ -142,6 +142,56 @@ function M.extract_filter_quality(f)
   return nil
 end
 
+local QUALITY_COMPARATOR_CANON = {
+  ["="] = "=",
+  ["<"] = "<",
+  [">"] = ">",
+  ["≤"] = "≤",
+  ["<="] = "≤",
+  ["≥"] = "≥",
+  [">="] = "≥",
+  ["≠"] = "≠",
+  ["!="] = "≠",
+}
+
+--- Canonicalize a quality filter comparator string, returning nil if unknown.
+---@param comp any
+---@return string?
+function M.canon_quality_comparator(comp)
+  if type(comp) ~= "string" then
+    return nil
+  end
+  return QUALITY_COMPARATOR_CANON[comp]
+end
+
+--- Extract a canonical quality comparator from an ItemFilter/SignalFilter table.
+--- Returns nil when quality is nil/any (or input is not a table with quality).
+---@param f any
+---@return string?
+function M.extract_filter_comparator(f)
+  if type(f) ~= "table" or f.quality == nil then
+    return nil
+  end
+  if type(f.comparator) == "string" then
+    return M.canon_quality_comparator(f.comparator) or "="
+  end
+  return "="
+end
+
+--- Return true when `(quality, comparator)` represents a non-default quality constraint.
+---@param q? string
+---@param comp? string
+---@return boolean
+function M.is_non_default_quality(q, comp)
+  if type(q) ~= "string" or q == "" then
+    return false
+  end
+  if q ~= "normal" then
+    return true
+  end
+  return type(comp) == "string" and comp ~= "" and comp ~= "="
+end
+
 --- Return true when the quality feature flag and quality mod are both active.
 ---@return boolean
 function M.is_quality_mod_active()
@@ -170,22 +220,6 @@ function M.get_unlocked_qualities(player)
     return a.name < b.name
   end)
   return list
-end
-
---- Return the player's currently selected unlocked quality name, defaulting to "normal".
----@param player LuaPlayer?
----@return string
-function M.get_player_quality(player)
-  if not M.is_quality_mod_active() then
-    return "normal"
-  end
-  local sel = storage.selected_quality and player and storage.selected_quality[player.index] or nil
-  if player and sel and prototypes.quality[sel] then
-    if not (player.force and player.force.valid) or player.force.is_quality_unlocked(sel) then
-      return sel
-    end
-  end
-  return "normal"
 end
 
 --- Look up the runtime prototype for a signal type and name.

@@ -37,7 +37,7 @@ local function get_seeded_presets(bucket)
   return {
     { expr = "s", pin_a = true, pin_b = false, active = true, locked = false },
     { expr = "min(i, s)", pin_a = false, pin_b = true, active = false, locked = false },
-    { expr = "min(2r + 1, s/2 + 1)", pin_a = false, pin_b = false, active = false, locked = false },
+    { expr = "min(2r, s/2)", pin_a = false, pin_b = false, active = false, locked = false },
   }
 end
 
@@ -847,7 +847,7 @@ function M.format_preset_caption(preset)
     badges = badges .. "[img=fewer-clicks-rmb]"
   end
   if preset.locked then
-    badges = badges .. "[img=utility/track_button_white]"
+    badges = badges .. "[img=fewer-clicks-lock]"
   end
   if badges ~= "" then
     return preset.expr .. " " .. badges
@@ -868,7 +868,7 @@ function M.estimate_chip_width(preset)
     badge_w = badge_w + 13
   end
   if preset.locked then
-    badge_w = badge_w + 16
+    badge_w = badge_w + 13
   end
   if badge_w > 0 then
     w = w + badge_w + 4

@@ -41,25 +41,29 @@ function M.extract_from_recipe(ent, add, ing_weight, prod_weight, context_kind)
     return
   end
   local pw = prod_weight or ing_weight
-  local ok, recipe = pcall(function() return ent.get_recipe() end)
+  local ok, recipe, qual = pcall(function() return ent.get_recipe() end)
   if ok and recipe then
+    local qname = (type(qual) == "userdata" or type(qual) == "table") and qual.name or nil
     for _, ing in ipairs(recipe.ingredients) do
-      add(ing.type, ing.name, ing_weight, context_kind)
+      add(ing.type, ing.name, ing_weight, context_kind, qname)
     end
     for _, prod in ipairs(recipe.products) do
-      add(prod.type, prod.name, pw, context_kind)
+      add(prod.type, prod.name, pw, context_kind, qname)
     end
     return
   end
   if etype == "furnace" and ent.type ~= "entity-ghost" then
     local prev = ent.previous_recipe
     if prev and prev.name and prototypes.recipe[prev.name] then
+      local qname = (type(prev.quality) == "string" and prev.quality)
+        or ((type(prev.quality) == "userdata" or type(prev.quality) == "table") and prev.quality.name)
+        or nil
       local proto = prototypes.recipe[prev.name]
       for _, ing in ipairs(proto.ingredients) do
-        add(ing.type, ing.name, ing_weight, context_kind)
+        add(ing.type, ing.name, ing_weight, context_kind, qname)
       end
       for _, prod in ipairs(proto.products) do
-        add(prod.type, prod.name, pw, context_kind)
+        add(prod.type, prod.name, pw, context_kind, qname)
       end
     end
   end
@@ -70,6 +74,7 @@ function M.extract_from_inventories(ent, add, base_weight, context_kind, max_ite
     return
   end
   local seen = {}
+  local item_quality = {}
   local items_list = {}
   for _, inv_id in ipairs(INV_IDS_TO_INSPECT) do
     local inv = ent.get_inventory(inv_id)
@@ -77,17 +82,18 @@ function M.extract_from_inventories(ent, add, base_weight, context_kind, max_ite
       local contents = inv.get_contents()
       for _, stack in ipairs(contents) do
         local name = entity_util.extract_filter_name(stack.name)
-        if name and not seen[name] then
-          seen[name] = true
-          items_list[#items_list + 1] = name
-          if max_items and #items_list >= max_items then
-            break
+        if name then
+          if stack.quality and stack.quality ~= "normal" then
+            item_quality[name] = stack.quality
+          end
+          if not seen[name] then
+            if not max_items or #items_list < max_items then
+              seen[name] = true
+              items_list[#items_list + 1] = name
+            end
           end
         end
       end
-    end
-    if max_items and #items_list >= max_items then
-      break
     end
   end
   if #items_list == 0 then
@@ -95,7 +101,7 @@ function M.extract_from_inventories(ent, add, base_weight, context_kind, max_ite
   end
   local eff_w = base_weight / (1 + (#items_list - 1) * 0.4)
   for _, name in ipairs(items_list) do
-    add("item", name, eff_w, context_kind)
+    add("item", name, eff_w, context_kind, item_quality[name])
   end
 end
 
@@ -108,6 +114,7 @@ function M.extract_from_belts(ent, add, base_weight, context_kind)
     return
   end
   local seen_on_belt = {}
+  local item_quality = {}
   local items_list = {}
   local max_idx = ent.get_max_transport_line_index()
   for i = 1, max_idx do
@@ -116,9 +123,14 @@ function M.extract_from_belts(ent, add, base_weight, context_kind)
       local contents = line.get_contents()
       for _, stack in ipairs(contents) do
         local name = entity_util.extract_filter_name(stack.name)
-        if name and not seen_on_belt[name] then
-          seen_on_belt[name] = true
-          items_list[#items_list + 1] = name
+        if name then
+          if stack.quality and stack.quality ~= "normal" then
+            item_quality[name] = stack.quality
+          end
+          if not seen_on_belt[name] then
+            seen_on_belt[name] = true
+            items_list[#items_list + 1] = name
+          end
         end
       end
     end
@@ -137,7 +149,7 @@ function M.extract_from_belts(ent, add, base_weight, context_kind)
   end
   local eff_w = base_weight * mult
   for _, name in ipairs(items_list) do
-    add("item", name, eff_w, context_kind)
+    add("item", name, eff_w, context_kind, item_quality[name])
   end
 end
 
@@ -156,9 +168,10 @@ function M.extract_from_belts_with_neighbours(ent, add, direct_weight, neighbor_
         if nb and nb.valid then
           M.extract_from_belts(nb, add, neighbor_weight, "direct_belt")
           if (nb.type == "splitter" or nb.type == "lane-splitter") and nb.splitter_filter then
-            local fname = entity_util.extract_filter_name(nb.splitter_filter)
+            local raw = nb.splitter_filter
+            local fname = entity_util.extract_filter_name(raw)
             if fname then
-              add("item", fname, W.DIRECT_FILTER, "direct_filter")
+              add("item", fname, W.DIRECT_FILTER, "direct_filter", entity_util.extract_filter_quality(raw), entity_util.extract_filter_comparator(raw))
             end
           end
         end
@@ -230,7 +243,7 @@ function M.extract_from_constant_combinator(ent, add, weight, context_kind)
     if sec.active and sec.filters then
       for _, flt in ipairs(sec.filters) do
         if flt.value and flt.value.name then
-          add(flt.value.type or "item", flt.value.name, weight, context_kind)
+          add(flt.value.type or "item", flt.value.name, weight, context_kind, flt.value.quality)
         end
       end
     end
@@ -250,7 +263,7 @@ function M.extract_from_logistic_sections(ent, add, weight, context_kind)
     if sec.active and sec.filters then
       for _, flt in ipairs(sec.filters) do
         if flt.value and flt.value.name then
-          add(flt.value.type or "item", flt.value.name, weight, context_kind)
+          add(flt.value.type or "item", flt.value.name, weight, context_kind, flt.value.quality, entity_util.extract_filter_comparator(flt.value))
         end
       end
     end
@@ -259,7 +272,7 @@ end
 
 local function add_signal_id(sig, add, weight, context_kind)
   if sig and sig.name then
-    add(sig.type or "item", sig.name, weight, context_kind)
+    add(sig.type or "item", sig.name, weight, context_kind, sig.quality)
   end
 end
 
@@ -279,14 +292,15 @@ function M.extract_existing_filters(ent, add, weight, context_kind)
       end
       local fname = entity_util.extract_filter_name(raw)
       if fname then
-        add("item", fname, weight, context_kind)
+        add("item", fname, weight, context_kind, entity_util.extract_filter_quality(raw), entity_util.extract_filter_comparator(raw))
       end
     end
   end
   if (etype == "splitter" or etype == "lane-splitter") and ent.splitter_filter then
-    local fname = entity_util.extract_filter_name(ent.splitter_filter)
+    local raw = ent.splitter_filter
+    local fname = entity_util.extract_filter_name(raw)
     if fname then
-      add("item", fname, weight, context_kind)
+      add("item", fname, weight, context_kind, entity_util.extract_filter_quality(raw), entity_util.extract_filter_comparator(raw))
     end
   end
   if etype == "arithmetic-combinator" then
@@ -397,7 +411,7 @@ function M.extract_from_circuit_wires(ent, mode, max_count, add, has_candidate, 
               local s = signals[i]
               local sig = s.signal
               if sig and sig.name then
-                add(sig.type or "item", sig.name, W.DIRECT_WIRE, "direct_wire")
+                add(sig.type or "item", sig.name, W.DIRECT_WIRE, "direct_wire", sig.quality)
               end
             end
           elseif sig_count > WIRE_SMALL_LIMIT and sig_count <= WIRE_HUGE_THRESHOLD then
@@ -406,7 +420,7 @@ function M.extract_from_circuit_wires(ent, mode, max_count, add, has_candidate, 
               local s = signals[i]
               local sig = s.signal
               if sig and sig.name then
-                add(sig.type or "item", sig.name, scaled_w, "direct_wire")
+                add(sig.type or "item", sig.name, scaled_w, "direct_wire", sig.quality)
               end
             end
           elseif sig_count > WIRE_HUGE_THRESHOLD then
@@ -426,14 +440,14 @@ function M.extract_from_circuit_wires(ent, mode, max_count, add, has_candidate, 
                 local sname = sig.name
                 if (mode == "both" or stype == mode) and (stype == "item" or stype == "fluid") then
                   if has_candidate(stype, sname) then
-                    add(stype, sname, W.HUGE_WIRE_BOOST, "direct_wire")
+                    add(stype, sname, W.HUGE_WIRE_BOOST, "direct_wire", sig.quality)
                   elseif top and top_seen and prototypes[stype] and prototypes[stype][sname] then
                     local tkey = stype .. "/" .. sname
                     if not top_seen[tkey] then
                       local abs_c = math.abs(s.count or 0)
                       if #top < need then
                         top_seen[tkey] = true
-                        top[#top + 1] = { type = stype, name = sname, abs = abs_c }
+                        top[#top + 1] = { type = stype, name = sname, abs = abs_c, quality = sig.quality }
                         if #top == 1 or abs_c < min_abs then
                           min_abs = abs_c
                           min_idx = #top
@@ -441,7 +455,7 @@ function M.extract_from_circuit_wires(ent, mode, max_count, add, has_candidate, 
                       elseif abs_c > min_abs and min_idx > 0 then
                         top_seen[top[min_idx].type .. "/" .. top[min_idx].name] = nil
                         top_seen[tkey] = true
-                        top[min_idx] = { type = stype, name = sname, abs = abs_c }
+                        top[min_idx] = { type = stype, name = sname, abs = abs_c, quality = sig.quality }
                         min_abs = top[1].abs
                         min_idx = 1
                         for k = 2, #top do
@@ -459,7 +473,7 @@ function M.extract_from_circuit_wires(ent, mode, max_count, add, has_candidate, 
 
             if top then
               for _, item in ipairs(top) do
-                add(item.type, item.name, W.HUGE_WIRE_FALLBACK, "direct_wire")
+                add(item.type, item.name, W.HUGE_WIRE_FALLBACK, "direct_wire", item.quality)
               end
             end
           end

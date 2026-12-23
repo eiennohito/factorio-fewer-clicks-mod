@@ -32,18 +32,35 @@ data:extend({
     name = "fewer-clicks-lmb",
     filename = "__fewer-clicks__/graphics/icons/mouse-lmb.png",
     priority = "high",
-    width = 24,
-    height = 32,
-    scale = 0.5,
+    width = 36,
+    height = 48,
+    scale = 0.32,
   },
   {
     type = "sprite",
     name = "fewer-clicks-rmb",
     filename = "__fewer-clicks__/graphics/icons/mouse-rmb.png",
     priority = "high",
-    width = 24,
-    height = 32,
-    scale = 0.5,
+    width = 36,
+    height = 48,
+    scale = 0.32,
+  },
+  {
+    type = "sprite",
+    name = "fewer-clicks-lock",
+    filename = "__fewer-clicks__/graphics/icons/lock.png",
+    priority = "high",
+    width = 36,
+    height = 48,
+    scale = 0.32,
+  },
+  {
+    type = "sprite",
+    name = "fewer-clicks-mask-badge",
+    filename = "__fewer-clicks__/graphics/icons/mask-badge.png",
+    priority = "high",
+    width = 36,
+    height = 36,
   },
 })
 
@@ -63,6 +80,19 @@ default_styles["fewer_clicks_warning_slot_frame"] = {
   background_graphical_set = {
     base = {
       center = { position = { 411, 25 }, size = { 1, 1 } },
+    },
+  },
+}
+
+default_styles["fewer_clicks_corner_badge"] = {
+  type = "frame_style",
+  padding = 2,
+  minimal_width = 0,
+  minimal_height = 0,
+  graphical_set = {
+    base = {
+      filename = "__fewer-clicks__/graphics/icons/badge-bg.png",
+      size = 36,
     },
   },
 }

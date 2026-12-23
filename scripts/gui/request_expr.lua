@@ -24,6 +24,7 @@ local VALID_VARS = {
 local VALID_FUNCS = {
   min = true,
   max = true,
+  round = true,
 }
 
 -- Read-only derived cache from canonical expression key -> parsed object (MP-safe).
@@ -242,6 +243,9 @@ function M.parse(text)
         return nil
       end
       consume()
+      if fname == "round" and #args ~= 1 then
+        return nil
+      end
       return { kind = "call", name = fname, args = args }
     elseif tok.kind == "lparen" then
       consume()
@@ -370,8 +374,9 @@ end
 
 ---@param node table
 ---@param ctx table
+---@param in_float? boolean
 ---@return number?
-local function eval_node(node, ctx)
+local function eval_node(node, ctx, in_float)
   local kind = node.kind
   if kind == "num" then
     return node.value
@@ -382,17 +387,17 @@ local function eval_node(node, ctx)
     end
     return v
   elseif kind == "unary" then
-    local v = eval_node(node.operand, ctx)
+    local v = eval_node(node.operand, ctx, in_float)
     if not v then
       return nil
     end
     return (node.op == "-") and (-v) or v
   elseif kind == "bin" then
-    local lhs = eval_node(node.left, ctx)
+    local lhs = eval_node(node.left, ctx, in_float)
     if not lhs then
       return nil
     end
-    local rhs = eval_node(node.right, ctx)
+    local rhs = eval_node(node.right, ctx, in_float)
     if not rhs then
       return nil
     end
@@ -401,23 +406,38 @@ local function eval_node(node, ctx)
     elseif node.op == "-" then
       return lhs - rhs
     elseif node.op == "*" then
-      return lhs * rhs
+      local prod = lhs * rhs
+      if in_float then
+        return prod
+      end
+      return value_spec.round_away_from_zero(prod)
     elseif node.op == "/" then
       if rhs == 0 then
         return nil
       end
-      return lhs / rhs
+      local quot = lhs / rhs
+      if in_float then
+        return quot
+      end
+      return value_spec.round_away_from_zero(quot)
     end
     return nil
   elseif kind == "call" then
     local args = node.args
-    local acc = eval_node(args[1], ctx)
+    if node.name == "round" then
+      local v = eval_node(args[1], ctx, true)
+      if not v then
+        return nil
+      end
+      return value_spec.round_int(v)
+    end
+    local acc = eval_node(args[1], ctx, in_float)
     if not acc then
       return nil
     end
     if node.name == "min" then
       for j = 2, #args do
-        local v = eval_node(args[j], ctx)
+        local v = eval_node(args[j], ctx, in_float)
         if not v then
           return nil
         end
@@ -428,7 +448,7 @@ local function eval_node(node, ctx)
       return acc
     elseif node.name == "max" then
       for j = 2, #args do
-        local v = eval_node(args[j], ctx)
+        local v = eval_node(args[j], ctx, in_float)
         if not v then
           return nil
         end
@@ -450,7 +470,7 @@ function M.eval(parsed, ctx)
   if not (parsed and parsed.ast) then
     return nil
   end
-  local val = eval_node(parsed.ast, ctx)
+  local val = eval_node(parsed.ast, ctx, false)
   if val == nil or val ~= val or val == math.huge or val == -math.huge then
     return nil
   end
@@ -466,7 +486,7 @@ function M.eval_count(parsed, ctx)
   if val == nil then
     return nil
   end
-  local n = math.ceil(val - 1e-9)
+  local n = value_spec.round_away_from_zero(val)
   if n < 1 then
     return 1
   elseif n > value_spec.INT32_MAX then
@@ -484,7 +504,7 @@ function M.eval_signed_int(parsed, ctx)
   if val == nil then
     return nil
   end
-  return value_spec.clamp_int32(val)
+  return value_spec.clamp_int32_away(val)
 end
 
 --- Return true when the parsed expression is just a literal number (optionally signed).

@@ -56,13 +56,14 @@ local EXCLUDED_VIRTUAL_SIGNALS = {
 ---@param max_count? integer
 ---@param allow_virtual? boolean
 ---@param complementary_fn? fun(sig_type: string?, sig_name: string?): table[]?
----@return fun(sig_type: string?, sig_name: any, weight: number?, context_kind: string?) add
----@return fun(): table[] finalize
+---@return fun(sig_type: string?, sig_name: any, weight: number?, context_kind: string?, sig_quality: string?, sig_comp: string?) add
+---@return fun(): (table[], boolean) finalize
 ---@return fun(sig_type: string?, sig_name: any): boolean has_candidate
 ---@return fun(): integer candidate_count
 function M.make_collector(mode, max_count, allow_virtual, complementary_fn)
   local entries = {}
   local entry_count = 0
+  local has_quality = false
   local get_comp = complementary_fn or packing.get_complementary
 
   local function is_allowed_type_name(sig_type, sig_name)
@@ -81,10 +82,13 @@ function M.make_collector(mode, max_count, allow_virtual, complementary_fn)
     return false
   end
 
-  local function add(sig_type, sig_name, weight, context_kind)
+  local function add(sig_type, sig_name, weight, context_kind, sig_quality, sig_comp)
     sig_name = entity_util.extract_filter_name(sig_name)
     if not sig_name or not is_allowed_type_name(sig_type, sig_name) then
       return
+    end
+    if entity_util.is_non_default_quality(sig_quality, sig_comp) then
+      has_quality = true
     end
 
     local key = sig_type .. "/" .. sig_name
@@ -230,7 +234,7 @@ function M.make_collector(mode, max_count, allow_virtual, complementary_fn)
         reasons = reasons,
       }
     end
-    return results
+    return results, has_quality
   end
 
   local function has_candidate(sig_type, sig_name)

@@ -237,9 +237,10 @@ end
 ---@param recent_list? table
 ---@param opts? table
 ---@return table[]
+---@return boolean
 function M.find_candidates(entity, mode, radius, max_count, recent_list, opts)
   if not (entity and entity.valid) then
-    return {}
+    return {}, false
   end
 
   local skip_self = (opts and opts.skip_self_config) == true

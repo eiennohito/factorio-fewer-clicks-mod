@@ -7,7 +7,9 @@ local context_search = require("scripts.search.context_search")
 local scorer = require("scripts.search.scorer")
 local packing = require("scripts.search.packing")
 local reservoir_check = require("scripts.station.reservoir_check")
+local station_stacks = require("scripts.station.stacks")
 local entity_config = require("scripts.gui.entity_config")
+local quality_state = require("scripts.gui.quality_state")
 local entity_actions = require("scripts.gui.entity_actions")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
@@ -597,6 +599,164 @@ local function run_synthetic_suite(stats)
     reservoir_check.evaluate_combinator(comb)
     stats.station_checks = stats.station_checks + 1
   end
+
+  -- Station tooltip SI formatting check (exact & fractional stack lines).
+  do
+    local tip = station_stacks.format_tooltip({
+      mod_id = "cs2",
+      hub_role = "station",
+      is_stacked = true,
+      wire_color = "red",
+      provide_only = false,
+      is_cap_mode = false,
+      all_items_cap = 0,
+      total_slots = 300,
+      other_slots = 0,
+      entries = {
+        { name = "electronic-circuit", items = 40000, slots = 200, exact = 200 },
+        { name = "iron-plate", items = 1500, slots = 15, exact = 15.2 },
+        { name = "copper-plate", items = 500, slots = 5, exact = 5 },
+      },
+    })
+    local found_exact_40k = false
+    local found_frac_1500 = false
+    local found_exact_500 = false
+    local function scan_tip(node)
+      if type(node) ~= "table" then
+        return
+      end
+      if node[1] == "fewer-clicks.station-tip-item-exact" and node[5] == "40k" then
+        found_exact_40k = true
+      elseif node[1] == "fewer-clicks.station-tip-item-frac" and node[6] == "1.5k" then
+        found_frac_1500 = true
+      elseif node[1] == "fewer-clicks.station-tip-item-exact" and node[5] == "500" then
+        found_exact_500 = true
+      end
+      for i = 1, #node do
+        scan_tip(node[i])
+      end
+    end
+    scan_tip(tip)
+    assert(found_exact_40k, "Expected exact station tooltip entry formatted as 40k")
+    assert(found_frac_1500, "Expected fractional station tooltip entry formatted as 1.5k")
+    assert(found_exact_500, "Expected exact station tooltip entry formatted as 500")
+  end
+
+  -- Quality support checks (runs when Quality mod is active, e.g. --with-dlc).
+  if entity_util.is_quality_mod_active() and prototypes.quality and prototypes.quality["epic"] then
+    local q_force = game.forces.player
+    local was_epic_unlocked = q_force and q_force.valid and q_force.is_quality_unlocked("epic") or false
+    if q_force and q_force.valid and not was_epic_unlocked then
+      q_force.unlock_quality("epic")
+    end
+    local q_player = game.players[1] or { index = 1, valid = true, force = q_force }
+    local prev_hist = storage.entity_quality_state and storage.entity_quality_state[q_player.index] or nil
+    local prev_presets = storage.quality_presets and storage.quality_presets[q_player.index] or nil
+    storage.entity_quality_state = storage.entity_quality_state or {}
+    storage.entity_quality_state[q_player.index] = nil
+    storage.quality_presets = storage.quality_presets or {}
+    storage.quality_presets[q_player.index] = nil
+
+    local qa = add({ name = "inserter", position = { 48, 48 } })
+    local qb = add({ name = "inserter", position = { 52, 48 } })
+    local qsp = add({ name = "splitter", position = { 56, 48 } })
+    local qchest = add({ name = "iron-chest", position = { 48, 46 } })
+    local q_map = { gui = defines.relative_gui_type.inserter_gui, mode = "item" }
+    local sp_map = { gui = defines.relative_gui_type.splitter_gui, mode = "item" }
+
+    -- 1. Default inserter & splitter clicks write quality = nil (any quality) and toggle off.
+    if qa and qa.valid and qb and qb.valid and qsp and qsp.valid then
+      local ev_lmb = { button = defines.mouse_button_type.left, shift = false, control = false, alt = false } --[[@as any]]
+      local pick_iron = { mod = "fewer-clicks", action = "pick", sig_type = "item", sig_name = "iron-plate" }
+      entity_actions.handle_pick(q_player, qa, "inserter", q_map, pick_iron, ev_lmb)
+      local f0 = qa.get_filter(1)
+      assert(type(f0) == "table" and f0.name == "iron-plate" and f0.quality == nil,
+        "Default inserter filter must write quality = nil (any quality)")
+      entity_actions.handle_pick(q_player, qa, "inserter", q_map, pick_iron, ev_lmb)
+      assert(qa.get_filter(1) == nil, "Second click on default inserter filter must toggle it off")
+
+      entity_actions.handle_pick(q_player, qsp, "splitter", sp_map, pick_iron, ev_lmb)
+      local sf0 = qsp.splitter_filter
+      assert(type(sf0) == "table" and sf0.name == "iron-plate" and sf0.quality == nil,
+        "Default splitter filter must write quality = nil (any quality)")
+      entity_actions.handle_pick(q_player, qsp, "splitter", sp_map, pick_iron, ev_lmb)
+      assert(qsp.splitter_filter == nil, "Second click on default splitter filter must toggle it off")
+
+      -- 2. Setting <= epic on inserter A does not mutate existing filters and does not leak to B.
+      qa.set_filter(1, { name = "copper-plate" })
+      quality_state.on_gui_click(q_player, qa, "inserter", q_map, "quality_set_comparator", { comparator = "≤" }, ev_lmb)
+      quality_state.on_gui_click(q_player, qa, "inserter", q_map, "quality_set_tier", { quality = "epic" }, ev_lmb)
+      local f_existing = qa.get_filter(1)
+      assert(type(f_existing) == "table" and f_existing.name == "copper-plate" and f_existing.quality == nil,
+        "Changing quality UI state must NOT mutate existing filter slots")
+      entity_actions.handle_pick(q_player, qa, "inserter", q_map, pick_iron, ev_lmb)
+      local f2 = qa.get_filter(2)
+      assert(type(f2) == "table" and f2.name == "iron-plate" and f2.quality == "epic" and f2.comparator == "≤",
+        "Expected inserter A slot 2 to be iron-plate <= epic")
+
+      local sel_b = quality_state.get_entity_selection(q_player, qb, "inserter", q_map, false)
+      assert(sel_b.filter_quality == nil and sel_b.expanded == false,
+        "Quality selection on inserter A must NOT leak onto inserter B")
+      entity_actions.handle_pick(q_player, qb, "inserter", q_map, pick_iron, ev_lmb)
+      local fb = qb.get_filter(1)
+      assert(type(fb) == "table" and fb.name == "iron-plate" and fb.quality == nil,
+        "Inserter B must still default to quality = nil")
+
+      -- 3. Save preset, apply on inserter B, remove via Ctrl+RMB.
+      quality_state.on_gui_click(q_player, qa, "inserter", q_map, "quality_save_preset", {}, ev_lmb)
+      local presets = quality_state.get_presets(q_player, true)
+      assert(#presets == 1 and presets[1].quality == "epic" and presets[1].comparator == "≤",
+        "Expected saved quality preset <= epic")
+      quality_state.on_gui_click(q_player, qb, "inserter", q_map, "quality_select_preset", { index = presets[1].index }, ev_lmb)
+      local sel_b2 = quality_state.get_entity_selection(q_player, qb, "inserter", q_map, false)
+      assert(sel_b2.filter_quality == "epic" and sel_b2.filter_comparator == "≤",
+        "Expected saved preset applied to inserter B")
+      local ev_ctrl_rmb = { button = defines.mouse_button_type.right, shift = false, control = true, alt = false } --[[@as any]]
+      quality_state.on_gui_click(q_player, qb, "inserter", q_map, "quality_select_preset", { index = presets[1].index }, ev_ctrl_rmb)
+      assert(#quality_state.get_presets(q_player, true) == 0, "Expected Ctrl+RMB to remove quality preset")
+
+      -- 4. Verify has_nearby_quality detection (false on normal build, true with non-normal item).
+      local qc = add({ name = "inserter", position = { 90, 90 } })
+      if qc and qc.valid then
+        local _, has_q_empty = context_search.find_candidates(qc, "item", 6, 16, nil)
+        assert(has_q_empty == false, "Expected has_nearby_quality == false around normal-only entity")
+        if qchest and qchest.valid then
+          local inv = qchest.get_inventory(defines.inventory.chest)
+          if inv and inv.valid then
+            inv.insert({ name = "iron-plate", count = 5, quality = "epic" })
+          end
+          local _, has_q_near = context_search.find_candidates(qa, "item", 6, 16, nil)
+          assert(has_q_near == true, "Expected has_nearby_quality == true when nearby chest holds epic item")
+        end
+        qc.destroy()
+      end
+
+      -- 5. Verify ~100-entity LRU eviction retains newest 100 and drops oldest 5.
+      storage.entity_quality_state[q_player.index] = nil
+      for i = 1, 105 do
+        local fake_ent = { valid = true, unit_number = 900000 + i }
+        quality_state.on_gui_click(q_player, fake_ent, "inserter", q_map, "quality_toggle_expand", { was_expanded = false }, ev_lmb)
+      end
+      local hist = storage.entity_quality_state[q_player.index]
+      local hcount = 0
+      for _ in pairs(hist.entries) do
+        hcount = hcount + 1
+      end
+      assert(hcount == quality_state.MAX_ENTITY_HISTORY, "Expected LRU history capped at " .. tostring(quality_state.MAX_ENTITY_HISTORY))
+      assert(hist.entries[900001] == nil and hist.entries[900005] == nil, "Expected oldest 5 LRU entries evicted")
+      assert(hist.entries[900006] ~= nil and hist.entries[900105] ~= nil, "Expected newest 100 LRU entries retained")
+    end
+
+    if qa and qa.valid then qa.destroy() end
+    if qb and qb.valid then qb.destroy() end
+    if qsp and qsp.valid then qsp.destroy() end
+    if qchest and qchest.valid then qchest.destroy() end
+    storage.entity_quality_state[q_player.index] = prev_hist
+    storage.quality_presets[q_player.index] = prev_presets
+    if q_force and q_force.valid and not was_epic_unlocked then
+      q_force.lock_quality("epic")
+    end
+  end
   if prototypes.item["iron-gear-wheel"] then
     context_search.find_recipe_for_signal(comb or req_chest, "player", "item", "iron-gear-wheel", 24, true)
     assert(packing.is_conversion_recipe("iron-gear-wheel") == false, "iron-gear-wheel must not be classified as conversion recipe")
@@ -883,7 +1043,7 @@ local function run_synthetic_suite(stats)
           shift = false,
         })
         local r_cap = request_presets.get_robot_stack_size(ins_wired, player.force)
-        local expected_val = math.floor(math.min(2 * r_cap, picked_stack / 2) + 0.5)
+        local expected_val = value_spec.clamp_int32_away(math.min(2 * r_cap, picked_stack / 2))
         local cb4 = ins_wired.get_control_behavior() --[[@as any]]
         assert(cb4.circuit_condition.comparator == "<" and cb4.circuit_condition.constant == expected_val,
           string.format("Formula <min(2r, s/2) expected %d, got %s", expected_val, tostring(cb4.circuit_condition.constant)))
@@ -986,7 +1146,7 @@ local function run_synthetic_suite(stats)
         local function has_grid_badge(btn)
           for _, ch in ipairs(btn.children) do
             for _, gch in ipairs(ch.children) do
-              if gch.valid and gch.type == "sprite" and gch.sprite == "utility/grid_view" then
+              if gch.valid and gch.type == "sprite" and gch.sprite == "fewer-clicks-mask-badge" then
                 return true
               end
             end
@@ -1027,7 +1187,7 @@ local function run_synthetic_suite(stats)
         assert(virt_btn ~= nil, "Expected virtual signal-A pick button on constant combinator panel")
         assert(virt_btn.sprite == "virtual-signal/signal-A",
           "Expected sprite 'virtual-signal/signal-A', got " .. tostring(virt_btn.sprite))
-        assert(has_grid_badge(virt_btn), "Expected utility/grid_view corner badge on virtual signal button")
+        assert(has_grid_badge(virt_btn), "Expected fewer-clicks-mask-badge corner badge on virtual signal button")
 
         -- Alt+LMB opens mask editor while keeping fewer_clicks_panel open.
         controller.on_gui_click(make_click_event(player.index, virt_btn, defines.mouse_button_type.left, false, false, true))
@@ -1227,7 +1387,7 @@ local function run_synthetic_suite(stats)
         local function has_grid_badge_d(btn)
           for _, ch in ipairs(btn.children) do
             for _, gch in ipairs(ch.children) do
-              if gch.valid and gch.type == "sprite" and gch.sprite == "utility/grid_view" then
+              if gch.valid and gch.type == "sprite" and gch.sprite == "fewer-clicks-mask-badge" then
                 return true
               end
             end
@@ -1282,7 +1442,7 @@ local function run_synthetic_suite(stats)
           assert(d_virt_btn.sprite == "virtual-signal/signal-A",
             "Expected decider sprite 'virtual-signal/signal-A', got " .. tostring(d_virt_btn.sprite))
           assert(d_virt_btn.number == 5, "Expected decider virtual button number == 5, got " .. tostring(d_virt_btn.number))
-          assert(has_grid_badge_d(d_virt_btn), "Expected utility/grid_view badge on decider virtual signal button")
+          assert(has_grid_badge_d(d_virt_btn), "Expected fewer-clicks-mask-badge badge on decider virtual signal button")
 
           -- Alt+LMB opens mask editor targeting TRUE outputs.
           controller.on_gui_click(make_click_event(player.index, d_virt_btn, defines.mouse_button_type.left, false, false, true))
@@ -1612,18 +1772,38 @@ local function run_unit_checks()
   assert_expr("2min(r, s)", 8)
   assert_expr("2max(r, s)", 200)
   assert_expr("min(2m, s)", 100)
-  assert_expr("s/2r", 12.5)
+  assert_expr("s/2r", 13)
   assert_expr("min(5)", 5)
   assert_expr("max(1, 2, 3, 4)", 4)
   assert_expr("min(2r + 1, s/2 + 1)", 9)
   assert_expr("max(i, 2r, s/4, 10)", 25)
 
   assert(request_expr.eval_count(request_expr.parse("2.1"), ctx) == 3, "eval_count ceil failed")
+  assert(request_expr.eval_count(request_expr.parse("0.1"), ctx) == 1, "eval_count 0.1 failed")
+  assert(request_expr.eval_count(request_expr.parse("2.0"), ctx) == 2, "eval_count 2.0 failed")
   assert(request_expr.eval_count(request_expr.parse("0"), ctx) == 1, "eval_count min clamp failed")
   assert(request_expr.eval_count(request_expr.parse("-50"), ctx) == 1, "eval_count negative clamp failed")
   assert(request_expr.eval_count(request_expr.parse("10g"), ctx) == value_spec.INT32_MAX, "eval_count INT32_MAX clamp failed")
   assert(request_expr.eval(request_expr.parse("10 / 0"), ctx) == nil, "division by zero must return nil")
 
+  assert(request_expr.eval_signed_int(request_expr.parse("0.1"), ctx) == 1, "eval_signed_int 0.1 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("2.1"), ctx) == 3, "eval_signed_int 2.1 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("2.0"), ctx) == 2, "eval_signed_int 2.0 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("0"), ctx) == 0, "eval_signed_int 0 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-0.1"), ctx) == -1, "eval_signed_int -0.1 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-2.1"), ctx) == -3, "eval_signed_int -2.1 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-2.0"), ctx) == -2, "eval_signed_int -2.0 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-s/4"), { s = 1, r = 1, c = 1, i = 1 }) == -1, "eval_signed_int -s/4 (s=1) failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("10 / 3"), ctx) == 4, "eval_signed_int 10 / 3 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-10 / 3"), ctx) == -4, "eval_signed_int -10 / 3 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("0.5 * 5"), ctx) == 3, "eval_signed_int 0.5 * 5 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("-0.5 * 5"), ctx) == -3, "eval_signed_int -0.5 * 5 failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("round(10 / 3)"), ctx) == 3, "eval_signed_int round(10 / 3) failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("round(-10 / 3)"), ctx) == -3, "eval_signed_int round(-10 / 3) failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("round(0.5 * 5)"), ctx) == 3, "eval_signed_int round(0.5 * 5) failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("2round(10 / 3)"), ctx) == 6, "eval_signed_int 2round(10 / 3) failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("(i / c) * 30"), { s = 1, r = 1, c = 10, i = 1 }) == 30, "eval_signed_int immediate div rounding failed")
+  assert(request_expr.eval_signed_int(request_expr.parse("round((i / c) * 30)"), { s = 1, r = 1, c = 10, i = 1 }) == 3, "eval_signed_int round() float precision failed")
   assert(request_expr.eval_signed_int(request_expr.parse("-40"), ctx) == -40, "eval_signed_int -40 failed")
   assert(request_expr.eval_signed_int(request_expr.parse("-50k"), ctx) == -50000, "eval_signed_int -50k failed")
   assert(request_expr.eval_signed_int(request_expr.parse("0"), ctx) == 0, "eval_signed_int 0 failed")
@@ -1631,7 +1811,7 @@ local function run_unit_checks()
   assert(request_expr.eval_signed_int(request_expr.parse("-10g"), ctx) == value_spec.INT32_MIN, "eval_signed_int INT32_MIN clamp failed")
   assert(request_expr.eval_signed_int(request_expr.parse("10 / 0"), ctx) == nil, "eval_signed_int div0 must return nil")
 
-  local bad_exprs = { "", "   ", "abc", "min()", "min(1, )", "1 2", "(1+2", "1.2.3", "2x", "min", "max 1" }
+  local bad_exprs = { "", "   ", "abc", "min()", "min(1, )", "1 2", "(1+2", "1.2.3", "2x", "min", "max 1", "round()", "round(1, 2)", "round" }
   for _, bad in ipairs(bad_exprs) do
     assert(request_expr.parse(bad) == nil, "expected parse failure for: " .. bad)
   end

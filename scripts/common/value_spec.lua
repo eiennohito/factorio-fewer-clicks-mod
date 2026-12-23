@@ -36,6 +36,32 @@ function M.clamp_int32(n)
   return r
 end
 
+--- Round a number away from zero (`ceil(|n|) * sign(n)` with floating-point tolerance).
+---@param n number
+---@return integer
+function M.round_away_from_zero(n)
+  if math.abs(n) < 1e-9 then
+    return 0
+  end
+  if n > 0 then
+    return math.ceil(n - 1e-9)
+  end
+  return math.floor(n + 1e-9)
+end
+
+--- Round away from zero and clamp a number to signed 32-bit integer range.
+---@param n number
+---@return integer
+function M.clamp_int32_away(n)
+  local r = M.round_away_from_zero(n)
+  if r < M.INT32_MIN then
+    return M.INT32_MIN
+  elseif r > M.INT32_MAX then
+    return M.INT32_MAX
+  end
+  return r
+end
+
 --- Clamp a floating-point number to signed 32-bit range (avoiding -0).
 ---@param n number
 ---@return number

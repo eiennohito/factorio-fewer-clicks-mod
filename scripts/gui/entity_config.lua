@@ -229,11 +229,25 @@ end
 ---@param entity LuaEntity
 ---@param etype string
 ---@param mapping table
----@param selected_q string
+---@param q_sel table|string|nil
 ---@return table
-function M.get_active_state(entity, etype, mapping, selected_q)
+function M.get_active_state(entity, etype, mapping, q_sel)
   local q_active = entity_util.is_quality_mod_active()
-  local target_q = q_active and (selected_q or "normal") or "normal"
+  local filter_q = nil
+  local filter_comp = nil
+  local signal_q = "normal"
+  if q_active then
+    if type(q_sel) == "table" then
+      filter_q = q_sel.filter_quality
+      filter_comp = q_sel.filter_comparator or (filter_q and "=") or nil
+      signal_q = q_sel.signal_quality or "normal"
+    elseif type(q_sel) == "string" and q_sel ~= "" then
+      filter_q = q_sel
+      filter_comp = "="
+      signal_q = q_sel
+    end
+  end
+  local has_non_default_quality = false
   local active_filters = {}
   local active_signals = {}
   local active_signal_set = {}
@@ -248,11 +262,22 @@ function M.get_active_state(entity, etype, mapping, selected_q)
       local fname = entity_util.extract_filter_name(raw)
       if fname then
         local fq = entity_util.extract_filter_quality(raw)
-        if etype == "logistic-container" and fq == nil then
-          fq = "normal"
-        end
-        if not q_active or fq == target_q then
-          active_filters[fname] = true
+        local fcomp = entity_util.extract_filter_comparator(raw)
+        if etype == "logistic-container" then
+          local eff_fq = fq or "normal"
+          if entity_util.is_non_default_quality(eff_fq, nil) then
+            has_non_default_quality = true
+          end
+          if not q_active or eff_fq == signal_q then
+            active_filters[fname] = true
+          end
+        else
+          if entity_util.is_non_default_quality(fq, fcomp) then
+            has_non_default_quality = true
+          end
+          if not q_active or (fq == filter_q and (filter_q == nil or fcomp == filter_comp)) then
+            active_filters[fname] = true
+          end
         end
       end
     end
@@ -263,7 +288,11 @@ function M.get_active_state(entity, etype, mapping, selected_q)
     local fname = entity_util.extract_filter_name(raw)
     if fname then
       local fq = entity_util.extract_filter_quality(raw)
-      if not q_active or fq == target_q then
+      local fcomp = entity_util.extract_filter_comparator(raw)
+      if entity_util.is_non_default_quality(fq, fcomp) then
+        has_non_default_quality = true
+      end
+      if not q_active or (fq == filter_q and (filter_q == nil or fcomp == filter_comp)) then
         active_filters[fname] = true
       end
     end
@@ -287,13 +316,18 @@ function M.get_active_state(entity, etype, mapping, selected_q)
           local mult = sec.multiplier or 1
           for _, flt in ipairs(sec.filters) do
             if flt.value and (flt.value.type or "item") == "item" and flt.value.name
-              and (flt.value.quality or "normal") == target_q
               and flt.min and flt.min > 0
             then
-              local fname = flt.value.name
-              local qty = math.floor(flt.min * mult + 0.5)
-              active_requests[fname] = (active_requests[fname] or 0) + qty
-              active_filters[fname] = true
+              local fq = entity_util.extract_filter_quality(flt.value) or "normal"
+              if entity_util.is_non_default_quality(fq, nil) then
+                has_non_default_quality = true
+              end
+              if fq == signal_q then
+                local fname = flt.value.name
+                local qty = math.floor(flt.min * mult + 0.5)
+                active_requests[fname] = (active_requests[fname] or 0) + qty
+                active_filters[fname] = true
+              end
             end
           end
         end
@@ -318,8 +352,11 @@ function M.get_active_state(entity, etype, mapping, selected_q)
             for _, flt in ipairs(sec.filters) do
               if flt.value and flt.value.name then
                 local stype = flt.value.type or "item"
-                local fq = flt.value.quality or "normal"
-                if stype ~= "item" or fq == target_q then
+                local fq = entity_util.extract_filter_quality(flt.value) or "normal"
+                if entity_util.is_non_default_quality(fq, nil) then
+                  has_non_default_quality = true
+                end
+                if stype ~= "item" or fq == signal_q then
                   local key = stype .. "/" .. flt.value.name
                   active_signal_set[key] = true
                   local total = (active_signals[key] or 0) + math.floor((flt.min or 0) * mult + 0.5)
@@ -333,22 +370,36 @@ function M.get_active_state(entity, etype, mapping, selected_q)
     elseif etype == "arithmetic-combinator" then
       local params = cb.parameters
       if params then
-        mark_signal_set(active_signal_set, params.first_signal, target_q)
-        mark_signal_set(active_signal_set, params.second_signal, target_q)
-        mark_signal_set(active_signal_set, params.output_signal, target_q)
+        if (params.first_signal and entity_util.is_non_default_quality(params.first_signal.quality, nil))
+          or (params.second_signal and entity_util.is_non_default_quality(params.second_signal.quality, nil))
+          or (params.output_signal and entity_util.is_non_default_quality(params.output_signal.quality, nil))
+        then
+          has_non_default_quality = true
+        end
+        mark_signal_set(active_signal_set, params.first_signal, signal_q)
+        mark_signal_set(active_signal_set, params.second_signal, signal_q)
+        mark_signal_set(active_signal_set, params.output_signal, signal_q)
       end
     elseif etype == "decider-combinator" then
       local params = cb.parameters
       if params then
         if params.conditions then
           for _, cond in ipairs(params.conditions) do
-            mark_signal_set(active_signal_set, cond.first_signal, target_q)
-            mark_signal_set(active_signal_set, cond.second_signal, target_q)
+            if (cond.first_signal and entity_util.is_non_default_quality(cond.first_signal.quality, nil))
+              or (cond.second_signal and entity_util.is_non_default_quality(cond.second_signal.quality, nil))
+            then
+              has_non_default_quality = true
+            end
+            mark_signal_set(active_signal_set, cond.first_signal, signal_q)
+            mark_signal_set(active_signal_set, cond.second_signal, signal_q)
           end
         end
         if params.outputs then
           for _, out in ipairs(params.outputs) do
-            mark_signal_set(active_signal_set, out.signal, target_q)
+            if out.signal and entity_util.is_non_default_quality(out.signal.quality, nil) then
+              has_non_default_quality = true
+            end
+            mark_signal_set(active_signal_set, out.signal, signal_q)
             if out.signal and (out.signal.type or "item") == "virtual" and out.signal.name
               and out.copy_count_from_input == false
             then
@@ -361,7 +412,10 @@ function M.get_active_state(entity, etype, mapping, selected_q)
         end
         if params.else_outputs then
           for _, out in ipairs(params.else_outputs) do
-            mark_signal_set(active_signal_set, out.signal, target_q)
+            if out.signal and entity_util.is_non_default_quality(out.signal.quality, nil) then
+              has_non_default_quality = true
+            end
+            mark_signal_set(active_signal_set, out.signal, signal_q)
             if out.signal and (out.signal.type or "item") == "virtual" and out.signal.name
               and out.copy_count_from_input == false
             then
@@ -390,6 +444,9 @@ function M.get_active_state(entity, etype, mapping, selected_q)
           circuit_enabled = on_off.circuit_enabled
         end
       end
+      if circuit_cond and circuit_cond.first_signal and entity_util.is_non_default_quality(circuit_cond.first_signal.quality, nil) then
+        has_non_default_quality = true
+      end
     end
   elseif etype == "inserter" or etype == "pump" or etype == "loader" or etype == "loader-1x1" or etype == "logistic-container" or (mapping and mapping.generic) then
     local on_off = M.read_on_off_state(entity, mapping)
@@ -412,6 +469,7 @@ function M.get_active_state(entity, etype, mapping, selected_q)
     circuit_connected = circuit_connected,
     logistic_connected = logistic_connected,
     is_connected = is_connected,
+    has_non_default_quality = has_non_default_quality,
   }
 end
 

@@ -5,20 +5,41 @@ local section_util = require("scripts.common.section_util")
 local context_search = require("scripts.search.context_search")
 local packing = require("scripts.search.packing")
 local entity_config = require("scripts.gui.entity_config")
+local quality_state = require("scripts.gui.quality_state")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
 local request_presets = require("scripts.gui.request_presets")
 
 local M = {}
 
-function M.toggle_slot_filter(entity, etype, sig_name, quality)
+local function unpack_quality_sel(q_sel)
+  if type(q_sel) == "table" then
+    local fq = q_sel.filter_quality
+    return fq, q_sel.filter_comparator or (fq and "=") or nil, q_sel.signal_quality or "normal"
+  elseif type(q_sel) == "string" and q_sel ~= "" then
+    return q_sel, "=", q_sel
+  end
+  return nil, nil, "normal"
+end
+
+function M.toggle_slot_filter(entity, etype, sig_name, q_sel)
   local fcount = entity.filter_slot_count or 0
   if fcount <= 0 then
     return false
   end
 
   local q_active = entity_util.is_quality_mod_active()
-  local target_q = q_active and (quality or "normal") or "normal"
+  local filter_q, filter_comp, signal_q = unpack_quality_sel(q_sel)
+  local is_storage = (etype == "logistic-container")
+  local target_q = nil
+  local target_comp = nil
+  if is_storage then
+    target_q = q_active and signal_q or "normal"
+  elseif q_active and filter_q then
+    target_q = filter_q
+    target_comp = filter_comp or "="
+  end
+
   local found_idx = nil
   local first_empty = nil
   local remaining = 0
@@ -30,10 +51,16 @@ function M.toggle_slot_filter(entity, etype, sig_name, quality)
     local fname = entity_util.extract_filter_name(raw)
     if fname then
       local fq = entity_util.extract_filter_quality(raw)
-      if etype == "logistic-container" and fq == nil then
-        fq = "normal"
+      local fcomp = entity_util.extract_filter_comparator(raw)
+      local matches_q = true
+      if q_active then
+        if is_storage then
+          matches_q = ((fq or "normal") == target_q)
+        else
+          matches_q = (fq == target_q and (target_q == nil or fcomp == target_comp))
+        end
       end
-      if fname == sig_name and (not q_active or fq == target_q) and not found_idx then
+      if fname == sig_name and matches_q and not found_idx then
         found_idx = i
       else
         remaining = remaining + 1
@@ -54,10 +81,12 @@ function M.toggle_slot_filter(entity, etype, sig_name, quality)
       if etype == "inserter" then
         entity.use_filters = true
       end
-      if etype == "logistic-container" then
+      if is_storage then
         entity.set_filter(target_slot, { name = sig_name, quality = target_q })
+      elseif target_q == nil then
+        entity.set_filter(target_slot, { name = sig_name })
       else
-        entity.set_filter(target_slot, { name = sig_name, quality = target_q, comparator = "=" })
+        entity.set_filter(target_slot, { name = sig_name, quality = target_q, comparator = target_comp })
       end
     end
   end
@@ -201,8 +230,9 @@ end
 function M.update_open_cond_snapshot(player, entity, etype, mapping)
   storage.open_cond_snapshots = storage.open_cond_snapshots or {}
   if entity_config.supports_condition_ui(etype, mapping) then
+    local q_sel = quality_state.get_entity_selection(player, entity, etype, mapping)
     storage.open_cond_snapshots[player.index] = M.read_condition_snapshot(
-      entity, etype, mapping, entity_util.get_player_quality(player)
+      entity, etype, mapping, q_sel
     )
   else
     storage.open_cond_snapshots[player.index] = nil
@@ -260,8 +290,9 @@ function M.restore_raw_condition_state(rec)
 end
 
 function M.apply_cond_preset_to_entity(player, entity, etype, mapping, preset, allow_explicit_signal_on_empty)
-  local selected_q = entity_util.get_player_quality(player)
-  local state = entity_config.get_active_state(entity, etype, mapping, selected_q)
+  local q_sel = quality_state.get_entity_selection(player, entity, etype, mapping)
+  local selected_q = q_sel.signal_quality
+  local state = entity_config.get_active_state(entity, etype, mapping, q_sel)
   if not (state.is_connected and state.cond_target) then
     return false
   end
@@ -314,11 +345,12 @@ local function pick_condition_only(player, entity, etype, mapping, sig_type, sig
   end
 end
 
-local function pick_filter_and_condition(player, entity, etype, mapping, sig_name, selected_q, is_left, is_right, event)
+local function pick_filter_and_condition(player, entity, etype, mapping, sig_name, q_sel, is_left, is_right, event)
   local on_off = entity_config.read_on_off_state(entity, mapping)
   local target = on_off.cond_target
+  local selected_q = q_sel.signal_quality
   if is_left and not event.shift and not event.control then
-    M.toggle_slot_filter(entity, etype, sig_name, selected_q)
+    M.toggle_slot_filter(entity, etype, sig_name, q_sel)
   elseif on_off.is_connected and target then
     local bucket = entity_config.get_preset_bucket(etype, target)
     if event.control and is_right then
@@ -384,20 +416,29 @@ local function pick_pump(player, entity, mapping, sig_name, selected_q, is_left,
   end
 end
 
-local function pick_splitter(entity, sig_name, selected_q, is_left)
+local function pick_splitter(entity, sig_name, q_sel, is_left)
   if not is_left then
     return
   end
+  local q_active = entity_util.is_quality_mod_active()
+  local filter_q, filter_comp = unpack_quality_sel(q_sel)
+  local target_q = (q_active and filter_q) or nil
+  local target_comp = (target_q ~= nil) and (filter_comp or "=") or nil
   local cur_raw = entity.splitter_filter
   local cur_name = entity_util.extract_filter_name(cur_raw)
   local cur_q = entity_util.extract_filter_quality(cur_raw)
-  if cur_name == sig_name and (not entity_util.is_quality_mod_active() or cur_q == selected_q) then
+  local cur_comp = entity_util.extract_filter_comparator(cur_raw)
+  if cur_name == sig_name and (not q_active or (cur_q == target_q and (target_q == nil or cur_comp == target_comp))) then
     entity.splitter_filter = nil
   else
     if entity.splitter_output_priority == "none" then
       entity.splitter_output_priority = "left"
     end
-    entity.splitter_filter = { name = sig_name, quality = selected_q, comparator = "=" }
+    if target_q == nil then
+      entity.splitter_filter = { name = sig_name }
+    else
+      entity.splitter_filter = { name = sig_name, quality = target_q, comparator = target_comp }
+    end
   end
 end
 
@@ -612,7 +653,8 @@ function M.handle_pick(player, entity, etype, mapping, tags, event)
       sig_name = comp.name
     end
   end
-  local selected_q = entity_util.get_player_quality(player)
+  local q_sel = quality_state.get_entity_selection(player, entity, etype, mapping)
+  local selected_q = q_sel.signal_quality
   local is_left = event.button == defines.mouse_button_type.left
   local is_right = event.button == defines.mouse_button_type.right
 
@@ -623,11 +665,11 @@ function M.handle_pick(player, entity, etype, mapping, tags, event)
   elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1"
     or (etype == "logistic-container" and mapping and mapping.logistic_mode == "storage")
   then
-    pick_filter_and_condition(player, entity, etype, mapping, sig_name, selected_q, is_left, is_right, event)
+    pick_filter_and_condition(player, entity, etype, mapping, sig_name, q_sel, is_left, is_right, event)
   elseif etype == "pump" then
     pick_pump(player, entity, mapping, sig_name, selected_q, is_left, is_right, event)
   elseif etype == "splitter" or etype == "lane-splitter" then
-    pick_splitter(entity, sig_name, selected_q, is_left)
+    pick_splitter(entity, sig_name, q_sel, is_left)
   elseif etype == "logistic-container" and mapping and mapping.has_requests then
     pick_logistic_container(player, entity, sig_name, selected_q, is_left, is_right, event)
   elseif etype == "constant-combinator" then
@@ -647,7 +689,8 @@ end
 ---@param include_intermediates boolean
 ---@param preset_mode "active"|"a"|"b"
 function M.add_block_ingredients(player, entity, include_intermediates, preset_mode)
-  local selected_q = entity_util.get_player_quality(player)
+  local q_sel = quality_state.get_entity_selection(player, entity, "constant-combinator", nil)
+  local selected_q = q_sel.signal_quality
   local radius = player.mod_settings["fewer-clicks-search-radius"].value --[[@as number]]
   local net_ing, all_ing = context_search.find_nearby_block_ingredients(entity, radius)
   local list = include_intermediates and all_ing or net_ing
@@ -710,7 +753,8 @@ end
 --- Pipette the currently hovered candidate signal into the player's cursor.
 ---@param player LuaPlayer
 ---@param hovered table
-function M.pipette_hovered(player, hovered)
+---@param entity? LuaEntity
+function M.pipette_hovered(player, hovered, entity)
   local proto = prototypes[hovered.type] and prototypes[hovered.type][hovered.name]
   if not proto then
     return
@@ -719,7 +763,9 @@ function M.pipette_hovered(player, hovered)
   if hovered.type == "fluid" then
     pcall(function() player.pipette(proto, nil, true) end)
   elseif hovered.type == "item" then
-    local q = entity_util.get_player_quality(player)
+    local target_ent = entity or (storage.open_gui_entity and storage.open_gui_entity[player.index]) or nil
+    local q_sel = quality_state.get_entity_selection(player, target_ent, target_ent and entity_util.effective_type(target_ent) or nil, nil)
+    local q = q_sel.signal_quality
     local ok, res = pcall(function() return player.pipette(proto, q, true) end)
     if not (ok and res) then
       pcall(function()

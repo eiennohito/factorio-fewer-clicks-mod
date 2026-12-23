@@ -12,7 +12,8 @@ local PLAYER_STORAGE_KEYS = {
   "request_presets",
   "open_cond_snapshots",
   "last_close_commit",
-  "selected_quality",
+  "entity_quality_state",
+  "quality_presets",
   "open_combinator_snapshots",
   "open_station_combinators",
   "open_cond_watch",
@@ -22,6 +23,7 @@ local PLAYER_STORAGE_KEYS = {
 local LEGACY_PLAYER_KEYS = {
   "condition_constants",
   "combinator_values",
+  "selected_quality",
 }
 
 --- Initialize all top-level storage tables required by Fewer Clicks.

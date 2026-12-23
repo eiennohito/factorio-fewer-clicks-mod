@@ -2,6 +2,7 @@
 -- Cybersyn 2, Cybersyn 1, or LTN station combinators.
 
 local entity_util = require("scripts.common.entity_util")
+local value_spec = require("scripts.common.value_spec")
 local wire_util = require("scripts.common.wire_util")
 local hubs = require("scripts.station.hubs")
 
@@ -318,6 +319,7 @@ function M.format_tooltip(summary)
       end
       local proto = prototypes.item[e.name]
       local label = (proto and proto.localised_name) or e.name
+      local items_str = value_spec.format_si_number(e.items, false)
       if math.abs(e.slots - e.exact) > 0.001 then
         lines[#lines + 1] = {
           "fewer-clicks.station-tip-item-frac",
@@ -325,7 +327,7 @@ function M.format_tooltip(summary)
           label,
           tostring(e.slots),
           format_exact(e.exact),
-          tostring(e.items),
+          items_str,
         }
       else
         lines[#lines + 1] = {
@@ -333,7 +335,7 @@ function M.format_tooltip(summary)
           sprite,
           label,
           tostring(e.slots),
-          tostring(e.items),
+          items_str,
         }
       end
     end

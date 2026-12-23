@@ -5,6 +5,7 @@ local value_spec = require("scripts.common.value_spec")
 local context_search = require("scripts.search.context_search")
 local packing = require("scripts.search.packing")
 local entity_config = require("scripts.gui.entity_config")
+local quality_state = require("scripts.gui.quality_state")
 local condition_parser = require("scripts.gui.condition_parser")
 local condition_presets = require("scripts.gui.condition_presets")
 local request_presets = require("scripts.gui.request_presets")
@@ -372,7 +373,8 @@ function M.on_gui_closed(event)
     if value_spec.is_auto_save_presets_enabled(player.index) and not (committed and dirty_action == "cond_preset_input") and snap and snap.unit_number == entity.unit_number then
       local mapping, etype = entity_config.get_gui_mapping(entity)
       if mapping and entity_config.supports_condition_ui(etype, mapping) then
-        local state = entity_config.get_active_state(entity, etype, mapping, entity_util.get_player_quality(player))
+        local q_sel = quality_state.get_entity_selection(player, entity, etype, mapping)
+        local state = entity_config.get_active_state(entity, etype, mapping, q_sel)
         local cond = state.is_connected and state.circuit_enabled and state.circuit_cond or nil
         if cond and cond.first_signal and cond.first_signal.name then
           local cur_type = cond.first_signal.type or "item"
@@ -524,9 +526,8 @@ function M.on_gui_click(event)
     end
     entity_actions.handle_pick(player, entity, etype, mapping, tags, event)
     entity_actions.update_open_cond_snapshot(player, entity, etype, mapping)
-  elseif action == "set_quality" then
-    storage.selected_quality = storage.selected_quality or {}
-    storage.selected_quality[player.index] = tags.quality
+  elseif quality_state.handles_click_action(action --[[@as string?]]) then
+    quality_state.on_gui_click(player, entity, etype, mapping, action --[[@as string]], tags, event)
   elseif action == "add_block_ingredients" and etype == "constant-combinator" then
     local preset_mode = (event.shift and event.button == defines.mouse_button_type.right and "b")
       or (event.shift and "a")
@@ -748,9 +749,10 @@ function M.on_gui_hover(event)
           mapping.has_requests == true
         )
         if rec then
-          local selected_q = entity_util.get_player_quality(player)
+          local q_sel = quality_state.get_entity_selection(player, entity, etype, mapping)
+          local selected_q = q_sel.signal_quality
           local robot_stack = request_presets.get_robot_stack_size(entity, player.force)
-          local state = entity_config.get_active_state(entity, etype, mapping, selected_q)
+          local state = entity_config.get_active_state(entity, etype, mapping, q_sel)
           local preview = tooltips.format_recipe_preview(rec, etype, selected_q, event.player_index, robot_stack)
           local cand_preset_ctx = {
             entity = entity,
@@ -802,7 +804,8 @@ function M.on_pipette(event)
   if not (player and player.valid) then
     return
   end
-  entity_actions.pipette_hovered(player, hovered)
+  local entity = storage.open_gui_entity and storage.open_gui_entity[event.player_index] or nil
+  entity_actions.pipette_hovered(player, hovered, entity)
 end
 
 ---@param event CustomInputEvent
@@ -817,7 +820,8 @@ function M.on_pipette_alt(event)
   end
   local comp = packing.get_unlocked_complementary(hovered.type, hovered.name, player.force)
   if comp then
-    entity_actions.pipette_hovered(player, { type = comp.type, name = comp.name })
+    local entity = storage.open_gui_entity and storage.open_gui_entity[event.player_index] or nil
+    entity_actions.pipette_hovered(player, { type = comp.type, name = comp.name }, entity)
   end
 end
 

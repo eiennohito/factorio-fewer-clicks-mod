@@ -403,7 +403,7 @@ function M.evaluate_preset_rhs(preset, entity, force, item_name_for_s)
       return nil, nil, nil
     end
     local s = (prototypes.item[item_name_for_s] and prototypes.item[item_name_for_s].stack_size) or 50
-    return value_spec.clamp_int32(preset.value * s), nil, { s = s }
+    return value_spec.clamp_int32_away(preset.value * s), nil, { s = s }
   end
 
   return value_spec.clamp_int32(preset.value), nil, nil
@@ -520,7 +520,7 @@ function M.format_cond_preset_caption(preset)
     badges = badges .. "[img=fewer-clicks-rmb]"
   end
   if preset.locked then
-    badges = badges .. "[img=utility/track_button_white]"
+    badges = badges .. "[img=fewer-clicks-lock]"
   end
   if badges ~= "" then
     return core .. " " .. badges
@@ -546,7 +546,7 @@ function M.estimate_chip_width(preset)
     badge_w = badge_w + 13
   end
   if preset.locked then
-    badge_w = badge_w + 16
+    badge_w = badge_w + 13
   end
   if badge_w > 0 then
     w = w + badge_w + 4
