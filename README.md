@@ -50,7 +50,7 @@ Adds tools for setting up and sanity-checking Cybersyn 2, Cybersyn 1, and LTN st
 
 Stop converting 32-bit network masks to decimal or hex in your head. Wired station network signals (`signal-A`, `ltn-network-id`, etc.) are suggested automatically on constant and decider combinators.
 
-- `Alt+Click` any virtual signal (`Shift+Alt+Click` for decider `ELSE` outputs) to toggle individual bits, solo a bit, or edit hex/decimal directly alongside the combinator.
+- `Alt+Click` an existing virtual signal to toggle individual bits, solo a bit, or edit hex/decimal directly alongside the combinator.
 - Save masks with comments (shared across your force) so network meanings are not forgotten. Saved comments also show up in icon and bit tooltips without opening the editor.
 
 ## Controls by entity
@@ -62,9 +62,9 @@ Stop converting 32-bit network masks to decimal or hex in your head. Wired stati
 | Pumps | `LMB` toggle fluid filter (or filter + circuit active preset when wired; `Shift+LMB` circuit LMB preset), `RMB` circuit active preset (`Shift+RMB` RMB preset), `Ctrl+RMB` clear |
 | Splitters | `LMB` toggle splitter filter (sets output priority if unset) |
 | Requester & buffer chests | `LMB` toggle active preset, `Shift+LMB` set LMB preset, `RMB` add recipe ingredients (active preset), `Shift+RMB` add recipe ingredients (RMB preset), `Ctrl+RMB` clear slot. Shows the condition bar when wired |
-| Constant combinators | Same item/fluid clicks as requester/buffer chests (negative values and `0` allowed), plus `Inputs` / `All` block-ingredient buttons. On virtual signals: `Alt+Click` open 32-bit network mask editor, `LMB` toggle value, `Ctrl+RMB` clear |
+| Constant combinators | Same item/fluid clicks as requester/buffer chests (negative values and `0` allowed), plus `Inputs` / `All` block-ingredient buttons. On existing virtual signals: `Alt+Click` open 32-bit network mask editor (`LMB` toggle value, `Ctrl+RMB` clear) |
 | Arithmetic combinators | `LMB` set 1st input (and output if empty), `RMB` set output, `Shift+RMB` set 2nd input |
-| Decider combinators | `LMB` add condition (or fill empty 1st condition), `RMB` add TRUE output, `Shift+RMB` add FALSE (`else`) output. On virtual signals: `Alt+Click` edit constant TRUE output mask, `Shift+Alt+Click` edit constant `ELSE` output mask |
+| Decider combinators | `LMB` add condition (or fill empty 1st condition), `RMB` add TRUE output, `Shift+RMB` add FALSE (`else`) output. On existing virtual outputs: `Alt+Click` edit 32-bit output mask |
 | Any panel icon | `Alt+Click` use complementary packed/unpacked form (when available); hover + `Q` pipette item/fluid/ghost; hover + `Alt+Q` pipette complementary form |
 
 ## Formula reference

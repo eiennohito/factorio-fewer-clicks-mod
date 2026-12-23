@@ -9,6 +9,7 @@ local entity_config = require("scripts.gui.entity_config")
 local quality_state = require("scripts.gui.quality_state")
 local condition_presets = require("scripts.gui.condition_presets")
 local request_presets = require("scripts.gui.request_presets")
+local mask_editor = require("scripts.gui.mask_editor")
 local tooltips = require("scripts.gui.tooltips")
 
 local M = {}
@@ -379,7 +380,9 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
         badge.style.size = 14
         badge.style.stretch_image_to_widget_size = true
       end
-    elseif (etype == "constant-combinator" or etype == "decider-combinator") and cand.type == "virtual" then
+    elseif (etype == "constant-combinator" or etype == "decider-combinator") and cand.type == "virtual"
+      and mask_editor.has_editable_signal(entity, cand.name)
+    then
       local overlay = btn.add({
         type = "flow",
         direction = "horizontal",

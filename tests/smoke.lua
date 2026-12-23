@@ -1472,9 +1472,9 @@ local function run_synthetic_suite(stats)
           controller.on_gui_click(make_click_event(player.index, d_clear, defines.mouse_button_type.left, false, false, false))
           local p_cleared = cb_d.parameters
           assert(#((p_cleared and p_cleared.outputs) or {}) == 0, "Expected Clear to remove decider output")
+          assert(not mask_editor.is_open(player), "Expected Clear to close decider mask editor")
 
-          -- Add a signal-A condition so signal-A remains a candidate with empty outputs,
-          -- then test Shift+Alt+LMB -> else_outputs creates a new else output.
+          -- Add a signal-A condition only (no outputs): Alt+LMB must NOT open editor or add an output.
           cb_d.add_condition({ first_signal = { type = "virtual", name = "signal-A" }, comparator = ">", constant = 0 })
           open_entity_gui(player, decider)
           local _, dec_panel_els2 = find_panel_elements(player)
@@ -1486,19 +1486,39 @@ local function run_synthetic_suite(stats)
             end
           end
           assert(d_virt_btn2 ~= nil, "Expected decider virtual signal-A pick button with condition")
-          controller.on_gui_click(make_click_event(player.index, d_virt_btn2, defines.mouse_button_type.left, true, false, true))
+          assert(not has_grid_badge_d(d_virt_btn2), "Must NOT show mask badge when signal-A is only a condition")
+          controller.on_gui_click(make_click_event(player.index, d_virt_btn2, defines.mouse_button_type.left, false, false, true))
+          assert(not mask_editor.is_open(player), "Alt+LMB must NOT open mask editor when decider has no signal-A output")
+          local p_no_add = cb_d.parameters
+          assert(#((p_no_add and p_no_add.outputs) or {}) == 0 and #((p_no_add and p_no_add.else_outputs) or {}) == 0,
+            "Alt+LMB must NOT create a new decider output")
+
+          -- Add signal-A as an ELSE output: plain Alt+LMB (no Shift!) opens editor targeting else_outputs.
+          cb_d.add_else_output({ signal = { type = "virtual", name = "signal-A" }, copy_count_from_input = true })
+          open_entity_gui(player, decider)
+          local _, dec_panel_els3 = find_panel_elements(player)
+          local d_virt_btn3 = nil
+          for _, el in ipairs(dec_panel_els3) do
+            if el.valid and el.tags and el.tags.action == "pick" and el.tags.sig_type == "virtual" and el.tags.sig_name == "signal-A" then
+              d_virt_btn3 = el
+              break
+            end
+          end
+          assert(d_virt_btn3 ~= nil, "Expected decider virtual signal-A pick button with else output")
+          assert(has_grid_badge_d(d_virt_btn3), "Expected mask badge when signal-A exists in else_outputs")
+          controller.on_gui_click(make_click_event(player.index, d_virt_btn3, defines.mouse_button_type.left, false, false, true))
           local dwin2 = player.gui.screen[mask_editor.WINDOW_NAME]
-          assert(dwin2 ~= nil and dwin2.valid, "Expected mask editor window on decider Shift+Alt+LMB")
+          assert(dwin2 ~= nil and dwin2.valid, "Expected mask editor window on decider plain Alt+LMB for else_outputs")
           local db1 = find_by_name_d(dwin2, "bit_1")
           assert(db1 ~= nil, "Expected bit_1 button on decider else mask editor")
           controller.on_gui_click(make_click_event(player.index, db1, defines.mouse_button_type.left, false, false, false))
           assert(mask_editor.read_signal_value(decider, "signal-A", "else_outputs") == 1,
-            "Expected read_signal_value(else_outputs) == 1 after Shift+Alt+LMB + bit 1")
+            "Expected read_signal_value(else_outputs) == 1 after Alt+LMB + bit 1")
           local p_else = cb_d.parameters
           assert(p_else and p_else.else_outputs and p_else.else_outputs[1]
             and p_else.else_outputs[1].copy_count_from_input == false
             and (p_else.else_outputs[1].constant == nil or p_else.else_outputs[1].constant == 1),
-            "Expected cb.parameters.else_outputs[1] constant=1/nil after Shift+Alt+LMB + bit 1, got: " .. serpent.line(p_else))
+            "Expected cb.parameters.else_outputs[1] constant=1/nil after Alt+LMB + bit 1, got: " .. serpent.line(p_else))
 
           local db3 = find_by_name_d(dwin2, "bit_3")
           assert(db3 ~= nil, "Expected bit_3 button on decider else mask editor")

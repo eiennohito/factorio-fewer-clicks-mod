@@ -521,7 +521,10 @@ function M.on_gui_click(event)
 
   if action == "pick" then
     if (etype == "constant-combinator" or etype == "decider-combinator") and tags.sig_type == "virtual" and event.alt then
-      mask_editor.open(player, entity, tags.sig_name --[[@as string]], event.shift == true)
+      local sig_name = tags.sig_name --[[@as string]]
+      if mask_editor.has_editable_signal(entity, sig_name) then
+        mask_editor.open(player, entity, sig_name)
+      end
       return
     end
     entity_actions.handle_pick(player, entity, etype, mapping, tags, event)

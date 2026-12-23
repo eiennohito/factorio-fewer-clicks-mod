@@ -215,6 +215,23 @@ local function find_decider_output(cb, sig_name, preferred_branch)
   return nil, nil, nil
 end
 
+--- Return true if `entity` already holds an editable virtual signal/output named `sig_name`.
+---@param entity LuaEntity?
+---@param sig_name string?
+---@return boolean
+function M.has_editable_signal(entity, sig_name)
+  if not (entity and entity.valid and sig_name and sig_name ~= "") then
+    return false
+  end
+  if is_decider(entity) then
+    local cb = entity.get_control_behavior() --[[@as LuaDeciderCombinatorControlBehavior?]]
+    local found_branch = find_decider_output(cb, sig_name, nil)
+    return found_branch ~= nil
+  end
+  local sec, midx = find_virtual_signal_section(entity, sig_name)
+  return sec ~= nil and midx ~= nil
+end
+
 --- Read a virtual signal's signed 32-bit value from a constant or decider combinator.
 ---@param entity LuaEntity?
 ---@param sig_name string
@@ -272,28 +289,15 @@ function M.write_signal_value(entity, sig_name, new_i32, branch)
       else
         cb.set_output(idx, out)
       end
-    else
-      if target_branch == "else_outputs" then
-        cb.add_else_output(out)
-      else
-        cb.add_output(out)
-      end
+      return true
     end
-    return true
-  end
-  local sec, midx = find_virtual_signal_section(entity, sig_name)
-  if not sec then
-    sec = section_util.get_or_create_combinator_section(entity)
-  end
-  if not (sec and sec.valid) then
     return false
   end
-  local slot_idx = midx
-  if not slot_idx then
-    local existing_idx, _, next_empty = section_util.find_signal_slot(sec, "virtual", sig_name, "normal")
-    slot_idx = existing_idx or next_empty
+  local sec, midx = find_virtual_signal_section(entity, sig_name)
+  if not (sec and sec.valid and midx) then
+    return false
   end
-  section_util.set_signal_slot(sec, slot_idx, "virtual", sig_name, M.to_i32(new_i32), nil, "normal")
+  section_util.set_signal_slot(sec, midx, "virtual", sig_name, M.to_i32(new_i32), nil, "normal")
   return true
 end
 
@@ -646,13 +650,28 @@ end
 ---@param player LuaPlayer
 ---@param entity LuaEntity
 ---@param sig_name string
----@param prefer_else? boolean
-function M.open(player, entity, sig_name, prefer_else)
+---@return boolean
+function M.open(player, entity, sig_name)
   if not (player and player.valid and entity and entity.valid) then
-    return
+    return false
   end
   if not (prototypes.virtual_signal and prototypes.virtual_signal[sig_name]) then
-    return
+    return false
+  end
+
+  local branch = nil
+  if is_decider(entity) then
+    local cb = entity.get_control_behavior() --[[@as LuaDeciderCombinatorControlBehavior?]]
+    local found_branch = find_decider_output(cb, sig_name, nil)
+    if not found_branch then
+      return false
+    end
+    branch = found_branch
+  else
+    local sec, midx = find_virtual_signal_section(entity, sig_name)
+    if not (sec and midx) then
+      return false
+    end
   end
 
   local prev_loc = nil
@@ -660,17 +679,6 @@ function M.open(player, entity, sig_name, prefer_else)
   if existing and existing.valid then
     prev_loc = existing.location
     existing.destroy()
-  end
-
-  local branch = nil
-  if is_decider(entity) then
-    if prefer_else == true then
-      branch = "else_outputs"
-    else
-      local cb = entity.get_control_behavior() --[[@as LuaDeciderCombinatorControlBehavior?]]
-      local found_branch = find_decider_output(cb, sig_name, nil)
-      branch = found_branch or "outputs"
-    end
   end
 
   storage.open_mask_editor = storage.open_mask_editor or {}
@@ -848,6 +856,7 @@ function M.open(player, entity, sig_name, prefer_else)
   else
     frame.force_auto_center()
   end
+  return true
 end
 
 local function save_current_comment(player, state, raw_text)
@@ -907,6 +916,8 @@ function M.on_gui_click(player, tags, event)
     mutated = M.write_signal_value(entity, sig_name, M.to_i32(bit32.bnot(cur_u)), branch)
   elseif action == "mask_clear" then
     mutated = M.clear_signal(entity, sig_name, branch)
+    M.close(player)
+    return mutated
   elseif action == "mask_save_preset" then
     local win = player.gui.screen[M.WINDOW_NAME]
     local comment_tf = find_descendant(win, COMMENT_INPUT_NAME)

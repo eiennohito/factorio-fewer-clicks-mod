@@ -283,7 +283,12 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
     local rmb_bound_text = request_presets.format_ingredient_action_text(p_b, first_ing, c_rec, c_r, selected_q)
     base = { "fewer-clicks.tooltip-logistic-chest", icon, label, active_text, lmb_text, rmb_active_text, rmb_bound_text }
   elseif etype == "constant-combinator" and sig_type == "virtual" then
-    base = { "fewer-clicks.tooltip-constant-combinator-virtual", icon, label }
+    local c_ent = preset_ctx and preset_ctx.entity or nil
+    if mask_editor.has_editable_signal(c_ent, sig_name) then
+      base = { "fewer-clicks.tooltip-constant-combinator-virtual", icon, label }
+    else
+      base = { "fewer-clicks.tooltip-constant-combinator-virtual-unset", icon, label }
+    end
     local sig_key = sig_type .. "/" .. sig_name
     if state and state.active_signal_set and state.active_signal_set[sig_key] then
       local cur_val = state.active_signals and state.active_signals[sig_key] or 0
@@ -334,7 +339,12 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
   elseif etype == "arithmetic-combinator" then
     base = { "fewer-clicks.tooltip-arithmetic-combinator", icon, label }
   elseif etype == "decider-combinator" and sig_type == "virtual" then
-    base = { "fewer-clicks.tooltip-decider-combinator-virtual", icon, label }
+    local c_ent = preset_ctx and preset_ctx.entity or nil
+    if mask_editor.has_editable_signal(c_ent, sig_name) then
+      base = { "fewer-clicks.tooltip-decider-combinator-virtual", icon, label }
+    else
+      base = { "fewer-clicks.tooltip-decider-combinator", icon, label }
+    end
     local sig_key = sig_type .. "/" .. sig_name
     if state and state.active_signals and state.active_signals[sig_key] ~= nil then
       local cur_val = state.active_signals[sig_key]
