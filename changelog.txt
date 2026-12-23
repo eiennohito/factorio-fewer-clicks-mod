@@ -1,5 +1,14 @@
 ---------------------------------------------------------------------------------------------------
 Version: 0.1.0
-Date: 2026-12-18
+Date: 2026-12-23
   Features:
-    - Initial release.
+    - Initial release for Factorio 2.1+.
+    - Added a context-aware side panel next to supported entity windows (inserters, loaders, splitters, pumps, logistic chests, combinators, and wired/logistic-connected machines) populated from connected recipes, belts, pipes, chests, circuit wires, nearby builds, and recent picks.
+    - Added configurable condition, logistic request, and constant combinator presets with expression formulas (s, r, i, c, SI suffixes, min/max, and round), live hover previews, active selection, two pinned shortcuts (Shift+LMB/Shift+RMB), and preset locking.
+    - Added Cybersyn 2, Cybersyn 1, and LTN station helpers: live station stack count breakdown, wired fluid reservoir capacity checks with map alerts, bulk crafting-block ingredient fill (Inputs/All), non-requestable signal warnings with one-click swap/removal, and a 32-bit train network mask editor with force-shared comments.
+    - Added packed/unpacked complementary form support (Nullius boxing/compression, Deadlock stacking, etc.) with corner badges, Alt+Click selection, and Alt+Q pipetting.
+    - Added a collapsible per-entity Quality section with quality tiers, filter comparators, saved quality presets, and any-quality item filter defaults when the Quality mod is active.
+    - Added per-player runtime settings for search radius, max suggestions, pump fluid filter toggle, station reservoir checks, saved preset count, and optional auto-saving of manual condition edits.
+  Control:
+    - Hover any panel icon and press Q to pipette the item, fluid, or ghost (Alt+Q for the complementary packed/unpacked form).
+    - Alt+Click an existing virtual signal on constant or decider combinators to open the 32-bit network mask editor.
