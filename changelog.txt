@@ -1,4 +1,15 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.1
+Date: 2026-12-23
+  Features:
+    - Added plain quality (any-item) filter support for inserters, loaders, and splitters when the Quality mod is active (Shift+LMB or RMB a quality tier or saved preset, or click Filter).
+    - Added an explicit Any quality option to the Quality panel for comparator-capable item filters.
+    - Surfaced non-hidden virtual signals (such as signal-check) present on connected circuit wires or configured in connected combinators across circuit-wired entities and arithmetic combinators.
+  Bugfixes:
+    - Fixed default item filters creating cluttered "any quality" overlays instead of plain normal-quality filters (including when the Quality mod is disabled, e.g. in Nullius).
+    - Excluded hidden virtual signals (such as 0-things internal trigger signals) and non-selectable mod-internal helper entities from context suggestions.
+    - Suppressed stray Alt-mode toggles on Alt release after Alt+Click on Fewer Clicks GUI elements.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.0
 Date: 2026-12-23
   Features:
