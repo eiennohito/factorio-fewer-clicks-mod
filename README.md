@@ -8,16 +8,16 @@ Built primarily for complex overhauls with large item catalogs and multi-product
 
 Skips manual signal lookup by surfacing the items and fluids relevant to the build you are working on—from connected machines, belts, pipes, chests, circuit wires, nearby builds, and recent picks.
 
+![Fewer Clicks panels on a coal-liquefaction cracking pump, Fulgora pre-connect scrap splitter, and Kovarex surplus-export inserter](dev/media/01-hero-context-panels.png)
+
 - Hover any icon to see why it is suggested (and a recipe-ingredient preview on requester/buffer chests and constant combinators).
 - Press `Q` while hovering to pipette the item, fluid, or ghost directly from the panel.
 - Packed/compressed forms (Nullius boxing/gas compression, Deadlock stacking, etc.): instead of cluttering the grid with lookalike icons, icons show a small corner badge when an alternate form exists. Use `Alt+Click` to set the complementary form or `Alt+Q` to pipette it.
-- Quality: when the Quality mod is active, a quality selector appears at the top of the panel.
+- Quality support: when the Quality mod is active, a collapsible quality section at the bottom of the panel provides quality tiers, filter comparators, and saved quality presets per entity—defaulting to any quality on item filters and staying collapsed outside quality builds.
 
 ## Presets and formulas
 
-<!-- TODO: screenshot — wired inserter/chest showing condition preset chips and hovered icon tooltip with live formula substitution -->
-
-<!-- TODO: screenshot — requester chest or constant combinator showing hovered icon tooltip with LMB formula substitution and RMB recipe-ingredient preview -->
+![Requester chest formula preview and packed items badge](dev/media/02-presets-requests-and-packing.png)
 
 Save a condition or request amount once in the panel's input box to reuse it as a one-click chip.
 
@@ -36,7 +36,9 @@ Adds tools for setting up and sanity-checking Cybersyn 2, Cybersyn 1, and LTN st
 
 ### Catching station mistakes
 
-<!-- TODO: screenshot — constant combinator wired to a station showing stack count summary and fluid reservoir warning -->
+![Non-requestable signal warning (left) and station stack count with fluid tank capacity alert (right)](dev/media/03-cybersyn-station-checks.png)
+
+*Left: non-requestable signal warning and one-click fix. Right: station stack breakdown and tank capacity check.*
 
 - Station storage capacity check: shows total requested stacks live in the panel as you edit (across Cybersyn 2 stacked/item modes, Cybersyn 1, LTN, and multi-combinator stations) so you can see immediately whether a station's requests fit in its storage.
 - Fluid reservoir check: warns in the panel and raises a map alert when a fluid request exceeds wired storage tank capacity, including when no tank is wired.
@@ -44,7 +46,7 @@ Adds tools for setting up and sanity-checking Cybersyn 2, Cybersyn 1, and LTN st
 
 ### 32-bit train network mask editor
 
-<!-- TODO: screenshot — 32-bit network mask editor open beside a combinator with saved mask comments -->
+![32-bit train network mask editor with saved mask comments](dev/media/04-network-mask-editor.png)
 
 Stop converting 32-bit network masks to decimal or hex in your head. Wired station network signals (`signal-A`, `ltn-network-id`, etc.) are suggested automatically on constant and decider combinators.
 
@@ -78,6 +80,7 @@ Stop converting 32-bit network masks to decimal or hex in your head. Wired stati
 | `k`, `m`, `g` | SI suffixes: `1,000`, `1,000,000`, `1,000,000,000` (case-insensitive) |
 | `+`, `-`, `*`, `/`, `(...)` | Standard arithmetic; implicit multiplication is supported (`2r`, `0.5s`, `30i/c`, `2(r + 1)`) |
 | `min(...)`, `max(...)` | Minimum or maximum of one or more expressions |
+| `round(...)` | Evaluates the expression in floating-point and rounds to the nearest integer (outside `round(...)`, `*` and `/` round away from zero immediately) |
 
 ### Condition presets
 
@@ -96,11 +99,11 @@ Examples:
 
 ### Request and combinator presets
 
-Requester and buffer chests evaluate expressions to positive integers (rounded up, minimum `1`). Constant combinators allow negative integers and `0`, with separate preset rows for items and fluids.
+Requester and buffer chests evaluate expressions to positive integers (minimum `1`). Constant combinators allow negative integers and `0`, with separate preset rows for items and fluids. Outside `round(...)`, `*` and `/` round away from zero immediately (so e.g. `s/2` or `-s/4` on stack-size-`1` items evaluates to `1` / `-1` rather than `0`); wrap multi-step ratios in `round(...)` (e.g. `round(30i/c)`) to keep floating-point precision inside.
 
 Examples:
 
-- `min(2r + 1, s/2 + 1)` — requester chest: two robot loads (+1), capped at half a stack (+1). With robot cargo `6` and stack size `50`, evaluates to `13`.
+- `min(2r, s/2)` — requester chest: two robot loads, capped at half a stack. With robot cargo `6` and stack size `50`, evaluates to `12`.
 - `max(i, 2r, 10)` — requester chest (`RMB` on a recipe): at least one craft's worth of each ingredient, two robot loads, or `10`, whichever is largest.
 - `-10s` — constant combinator (items): request 10 stacks (`-1000` for stack size `100`, `-500` for stack size `50`).
 - `-max(10i, 5k, 10k/c)` — constant combinator (fluids, `RMB` on a recipe): request the largest of 10 crafts, 5,000 fluid, or 10k divided by craft time.
