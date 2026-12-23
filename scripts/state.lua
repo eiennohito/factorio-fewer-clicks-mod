@@ -18,6 +18,7 @@ local PLAYER_STORAGE_KEYS = {
   "open_station_combinators",
   "open_cond_watch",
   "open_mask_editor",
+  "suppress_alt_mode",
 }
 
 local LEGACY_PLAYER_KEYS = {

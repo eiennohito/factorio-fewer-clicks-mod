@@ -758,6 +758,7 @@ function M.handle_pick(player, entity, etype, mapping, tags, event)
 
   if (mapping and mapping.generic)
     or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and (entity.filter_slot_count or 0) <= 0)
+    or (sig_type == "virtual" and entity_config.supports_condition_ui(etype, mapping))
   then
     pick_condition_only(player, entity, etype, mapping, sig_type, sig_name, selected_q, is_left, is_right, event)
   elseif etype == "inserter" or etype == "loader" or etype == "loader-1x1"

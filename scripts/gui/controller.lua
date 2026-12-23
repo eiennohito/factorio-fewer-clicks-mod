@@ -16,6 +16,22 @@ local mask_editor = require("scripts.gui.mask_editor")
 
 local M = {}
 
+M.ALT_SUPPRESS_WINDOW_TICKS = 300
+
+local function record_alt_mode_suppress(player, tick)
+  storage.suppress_alt_mode = storage.suppress_alt_mode or {}
+  local now = tick or game.tick
+  local rec = storage.suppress_alt_mode[player.index]
+  if rec and (now - (rec.tick or 0)) <= M.ALT_SUPPRESS_WINDOW_TICKS then
+    rec.tick = now
+  else
+    storage.suppress_alt_mode[player.index] = {
+      tick = now,
+      prev_alt_mode = player.game_view_settings.show_entity_info == true,
+    }
+  end
+end
+
 local function clear_open_station_combinator(player_index)
   if storage.open_station_combinators and storage.open_station_combinators[player_index] then
     storage.open_station_combinators[player_index] = nil
@@ -308,7 +324,7 @@ end
 ---@param event EventData.on_gui_opened
 function M.on_gui_opened(event)
   local player = game.get_player(event.player_index)
-  if not player then
+  if not (player and player.valid) then
     return
   end
   local entity = event.entity
@@ -357,7 +373,7 @@ end
 ---@param event EventData.on_gui_closed
 function M.on_gui_closed(event)
   local player = game.get_player(event.player_index)
-  if not player then
+  if not (player and player.valid) then
     return
   end
   local committed, dirty_action = commit_dirty_textfield(player.index, false, event.tick)
@@ -419,8 +435,14 @@ function M.on_gui_click(event)
   end
 
   local player = game.get_player(event.player_index)
-  if not player then
+  if not (player and player.valid) then
     return
+  end
+
+  if event.alt then
+    record_alt_mode_suppress(player, event.tick)
+  elseif storage.suppress_alt_mode then
+    storage.suppress_alt_mode[player.index] = nil
   end
 
   local entity = storage.open_gui_entity and storage.open_gui_entity[player.index]
@@ -816,6 +838,9 @@ end
 
 ---@param event CustomInputEvent
 function M.on_pipette_alt(event)
+  if storage.suppress_alt_mode then
+    storage.suppress_alt_mode[event.player_index] = nil
+  end
   local hovered = storage.hovered_signal and storage.hovered_signal[event.player_index]
   if not (hovered and hovered.element and hovered.element.valid) then
     return
@@ -828,6 +853,23 @@ function M.on_pipette_alt(event)
   if comp then
     local entity = storage.open_gui_entity and storage.open_gui_entity[event.player_index] or nil
     entity_actions.pipette_hovered(player, { type = comp.type, name = comp.name }, entity)
+  end
+end
+
+---@param event EventData.on_player_toggled_alt_mode
+function M.on_player_toggled_alt_mode(event)
+  local tbl = storage.suppress_alt_mode
+  local rec = tbl and tbl[event.player_index]
+  if not rec then
+    return
+  end
+  tbl[event.player_index] = nil
+  local now = event.tick or game.tick
+  if (now - (rec.tick or 0)) <= M.ALT_SUPPRESS_WINDOW_TICKS then
+    local player = game.get_player(event.player_index)
+    if player and player.valid and player.game_view_settings.show_entity_info ~= rec.prev_alt_mode then
+      player.game_view_settings.show_entity_info = rec.prev_alt_mode
+    end
   end
 end
 

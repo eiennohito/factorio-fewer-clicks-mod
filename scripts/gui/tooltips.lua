@@ -194,7 +194,10 @@ function M.build_candidate_tooltip(player, etype, mapping, state, sig_type, sig_
   ---@type LocalisedString
   local base = label
 
-  if (mapping and mapping.generic) or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and not can_filter) then
+  if (mapping and mapping.generic)
+    or ((etype == "inserter" or etype == "loader" or etype == "loader-1x1") and not can_filter)
+    or (sig_type == "virtual" and entity_config.supports_condition_ui(etype, mapping))
+  then
     local p_active = condition_presets.get_active_preset(player.index, bucket)
     local p_a = condition_presets.get_bound_preset(player.index, bucket, "a")
     local p_b = condition_presets.get_bound_preset(player.index, bucket, "b")

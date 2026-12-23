@@ -51,10 +51,16 @@ local EXCLUDED_VIRTUAL_SIGNALS = {
   ["signal-each"] = true,
 }
 
+local WIRE_VIRTUAL_CONTEXTS = {
+  self_config = true,
+  direct_wire = true,
+  circuit_network = true,
+}
+
 --- Create a stateful candidate collector for `mode` ("item"|"fluid"|"both") capped at `max_count`.
 ---@param mode "item"|"fluid"|"both"
 ---@param max_count? integer
----@param allow_virtual? boolean
+---@param allow_virtual? boolean|"all"|"wire"
 ---@param complementary_fn? fun(sig_type: string?, sig_name: string?): table[]?
 ---@return fun(sig_type: string?, sig_name: any, weight: number?, context_kind: string?, sig_quality: string?, sig_comp: string?) add
 ---@return fun(): (table[], boolean) finalize
@@ -66,7 +72,17 @@ function M.make_collector(mode, max_count, allow_virtual, complementary_fn)
   local has_quality = false
   local get_comp = complementary_fn or packing.get_complementary
 
-  local function is_allowed_type_name(sig_type, sig_name)
+  local function is_allowed_type_name(sig_type, sig_name, context_kind)
+    if sig_type == "virtual" then
+      if not allow_virtual or EXCLUDED_VIRTUAL_SIGNALS[sig_name] then
+        return false
+      end
+      if allow_virtual == "wire" and not WIRE_VIRTUAL_CONTEXTS[context_kind] then
+        return false
+      end
+      local proto = prototypes.virtual_signal and prototypes.virtual_signal[sig_name]
+      return proto ~= nil and not proto.hidden
+    end
     if mode ~= "both" and sig_type ~= mode then
       return false
     end
@@ -74,10 +90,6 @@ function M.make_collector(mode, max_count, allow_virtual, complementary_fn)
       return prototypes.item[sig_name] ~= nil
     elseif sig_type == "fluid" then
       return prototypes.fluid[sig_name] ~= nil
-    elseif sig_type == "virtual" and allow_virtual and mode == "both" then
-      return not EXCLUDED_VIRTUAL_SIGNALS[sig_name]
-        and prototypes.virtual_signal ~= nil
-        and prototypes.virtual_signal[sig_name] ~= nil
     end
     return false
   end
@@ -90,7 +102,7 @@ function M.make_collector(mode, max_count, allow_virtual, complementary_fn)
       return
     end
     sig_name = entity_util.extract_filter_name(sig_name)
-    if not sig_name or not is_allowed_type_name(sig_type, sig_name) then
+    if not sig_name or not is_allowed_type_name(sig_type, sig_name, context_kind) then
       return
     end
     if entity_util.is_non_default_quality(sig_quality, sig_comp) then
@@ -248,7 +260,7 @@ function M.make_collector(mode, max_count, allow_virtual, complementary_fn)
     if not sig_name then
       return false
     end
-    if sig_type ~= "item" and sig_type ~= "fluid" and not (sig_type == "virtual" and allow_virtual and mode == "both") then
+    if sig_type ~= "item" and sig_type ~= "fluid" and not (sig_type == "virtual" and allow_virtual ~= nil and allow_virtual ~= false) then
       return false
     end
     return entries[sig_type .. "/" .. sig_name] ~= nil

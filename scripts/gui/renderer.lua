@@ -366,7 +366,7 @@ local function render_candidate_grid(frame, player, entity, etype, mapping, stat
         btn_number = state.active_signals[sig_key]
         btn_style = (btn_number < 0) and "red_slot_button" or "slot_button"
       end
-    elseif mapping.generic then
+    elseif mapping.generic or (cand.type == "virtual" and entity_config.supports_condition_ui(etype, mapping)) then
       local is_circuit = active_sig ~= nil and (active_sig_name == cand.name) and ((active_sig.type or "item") == cand.type)
       if is_circuit then
         btn_style = "yellow_slot_button"

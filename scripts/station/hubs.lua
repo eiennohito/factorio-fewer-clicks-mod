@@ -386,7 +386,8 @@ function M.find_network_signals(combinator)
     if type(name) ~= "string" or name == "" or EXCLUDED_VIRTUAL_SIGNALS[name] or seen[name] then
       return
     end
-    if prototypes.virtual_signal and prototypes.virtual_signal[name] then
+    local proto = prototypes.virtual_signal and prototypes.virtual_signal[name]
+    if proto and not proto.hidden then
       seen[name] = true
       results[#results + 1] = name
     end

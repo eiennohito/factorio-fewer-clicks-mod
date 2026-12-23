@@ -77,6 +77,27 @@ function M.entity_key(entity)
   return entity.unit_number or tostring(entity)
 end
 
+--- Return true when `entity` is a non-selectable mod-internal helper entity whose signals should not be extracted.
+---@param entity LuaEntity?
+---@return boolean
+function M.is_hidden_entity(entity)
+  if not (entity and entity.valid) then
+    return true
+  end
+  local proto = (entity.type == "entity-ghost") and entity.ghost_prototype or entity.prototype
+  if not proto then
+    return false
+  end
+  if not proto.selectable_in_game then
+    return true
+  end
+  local sb = proto.selection_box
+  if not sb or sb.left_top.x >= sb.right_bottom.x or sb.left_top.y >= sb.right_bottom.y then
+    return true
+  end
+  return false
+end
+
 --- Return true if `name` matches a known train logistics hub (Cybersyn 1/2, LTN).
 ---@param name? string
 ---@return boolean

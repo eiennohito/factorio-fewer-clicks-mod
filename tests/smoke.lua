@@ -1353,6 +1353,220 @@ local function run_synthetic_suite(stats)
       end
     end
 
+    -- Hidden virtual signals must never be suggested; connected virtual signals must appear and work on wired entities.
+    do
+      -- 1) Hidden virtual signals rejected by scorer.make_collector.
+      local hidden_vsig = nil
+      if prototypes.virtual_signal then
+        for name, proto in pairs(prototypes.virtual_signal) do
+          if proto.hidden then
+            hidden_vsig = name
+            break
+          end
+        end
+      end
+      if hidden_vsig then
+        local h_add, h_fin = scorer.make_collector("both", 16, "all")
+        h_add("virtual", hidden_vsig, scorer.W.DIRECT_WIRE, "direct_wire")
+        local h_cands = h_fin()
+        assert(#h_cands == 0, "Expected hidden virtual signal '" .. hidden_vsig .. "' excluded from collector")
+      end
+      if prototypes.virtual_signal and prototypes.virtual_signal["things-signal-trigger"] then
+        local t_add, t_fin = scorer.make_collector("both", 16, "all")
+        t_add("virtual", "things-signal-trigger", scorer.W.DIRECT_WIRE, "direct_wire")
+        local t_cands = t_fin()
+        assert(#t_cands == 0, "Expected 0-things hidden trigger signal excluded from collector")
+      end
+
+      -- 2) Connected virtual signal (e.g. signal-check) appears on wired inserter, pump, lamp, and arithmetic combinator,
+      --    is absent on an unwired nearby inserter, and sets circuit conditions without touching item/fluid filters.
+      local check_sig = (prototypes.virtual_signal and prototypes.virtual_signal["signal-check"] and not prototypes.virtual_signal["signal-check"].hidden)
+        and "signal-check"
+        or nil
+      if check_sig then
+        local function has_cand(list, stype, sname)
+          for _, c in ipairs(list) do
+            if c.type == stype and c.name == sname then
+              return true
+            end
+          end
+          return false
+        end
+
+        local v_comb = add({ name = "constant-combinator", position = { 120, 40 } })
+        local v_dec = add({ name = "decider-combinator", position = { 122, 40 } })
+        local v_ins = add({ name = "inserter", position = { 120, 42 } })
+        local v_pump = add({ name = "pump", position = { 122, 42 } })
+        local v_lamp = add({ name = "small-lamp", position = { 124, 42 } })
+        local v_arith = add({ name = "arithmetic-combinator", position = { 124, 40 } })
+        local v_unwired = add({ name = "inserter", position = { 120, 44 } })
+
+        if v_comb and v_comb.valid and v_dec and v_dec.valid and v_ins and v_ins.valid
+          and v_pump and v_pump.valid and v_lamp and v_lamp.valid and v_arith and v_arith.valid
+          and v_unwired and v_unwired.valid
+        then
+          local v_cb = v_comb.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+          local v_sec = v_cb and v_cb.get_section(1)
+          if v_sec then
+            v_sec.set_slot(1, { value = { type = "virtual", name = check_sig, quality = "normal", comparator = "=" }, min = 0 })
+          end
+          local v_dcb = v_dec.get_or_create_control_behavior() --[[@as LuaDeciderCombinatorControlBehavior?]]
+          if v_dcb then
+            v_dcb.add_output({ signal = { type = "virtual", name = check_sig }, copy_count_from_input = false, constant = 1 })
+          end
+          wire_red(v_comb, v_ins)
+          wire_red(v_comb, v_pump)
+          wire_red(v_comb, v_lamp)
+          wire_red(v_comb, v_arith)
+          wire_red(v_comb, v_dec)
+
+          assert(has_cand(context_search.find_candidates(v_ins, "item", 6, 16), "virtual", check_sig),
+            "Expected wired inserter to suggest connected virtual/" .. check_sig)
+          assert(has_cand(context_search.find_candidates(v_pump, "fluid", 6, 16), "virtual", check_sig),
+            "Expected wired pump to suggest connected virtual/" .. check_sig)
+          assert(has_cand(context_search.find_candidates(v_lamp, "both", 6, 16), "virtual", check_sig),
+            "Expected wired lamp to suggest connected virtual/" .. check_sig)
+          assert(has_cand(context_search.find_candidates(v_arith, "both", 6, 16), "virtual", check_sig),
+            "Expected wired arithmetic combinator to suggest connected virtual/" .. check_sig)
+          assert(not has_cand(context_search.find_candidates(v_unwired, "item", 6, 16), "virtual", check_sig),
+            "Unwired inserter must NOT suggest nearby virtual/" .. check_sig)
+
+          -- Actionability: clicking virtual signal sets circuit condition without item/fluid filters.
+          local prev_ins_presets = condition_presets.copy_preset_list(
+            storage.condition_presets and storage.condition_presets[player.index] and storage.condition_presets[player.index]["inserter:circuit"]
+          )
+          local prev_pump_presets = condition_presets.copy_preset_list(
+            storage.condition_presets and storage.condition_presets[player.index] and storage.condition_presets[player.index]["pump:circuit"]
+          )
+          condition_presets.save_and_activate_preset(player.index, "inserter:circuit", { comparator = ">", value = 0, stacks = false })
+          condition_presets.save_and_activate_preset(player.index, "pump:circuit", { comparator = ">", value = 0, stacks = false })
+
+          local ev_lmb_v = { button = defines.mouse_button_type.left, shift = false, control = false, alt = false } --[[@as any]]
+          local pick_check = { mod = "fewer-clicks", action = "pick", sig_type = "virtual", sig_name = check_sig }
+          local ins_map_v, ins_et_v = entity_config.get_gui_mapping(v_ins)
+          local pump_map_v, pump_et_v = entity_config.get_gui_mapping(v_pump)
+          if ins_map_v then
+            entity_actions.handle_pick(player, v_ins, ins_et_v, ins_map_v, pick_check, ev_lmb_v)
+            local icb = v_ins.get_control_behavior() --[[@as any]]
+            assert(icb and icb.circuit_condition and icb.circuit_condition.first_signal
+              and icb.circuit_condition.first_signal.type == "virtual"
+              and icb.circuit_condition.first_signal.name == check_sig,
+              "Expected virtual pick on wired inserter to set circuit_condition")
+            if (v_ins.filter_slot_count or 0) > 0 then
+              assert(v_ins.get_filter(1) == nil, "Virtual pick on wired inserter must not set an item filter")
+            end
+          end
+          if pump_map_v then
+            entity_actions.handle_pick(player, v_pump, pump_et_v, pump_map_v, pick_check, ev_lmb_v)
+            local pcb = v_pump.get_control_behavior() --[[@as any]]
+            assert(pcb and pcb.circuit_condition and pcb.circuit_condition.first_signal
+              and pcb.circuit_condition.first_signal.type == "virtual"
+              and pcb.circuit_condition.first_signal.name == check_sig,
+              "Expected virtual pick on wired pump to set circuit_condition")
+            if (v_pump.fluids_count or 0) >= 1 then
+              assert(v_pump.get_fluid_filter(1) == nil, "Virtual pick on wired pump must not set a fluid filter")
+            end
+          end
+
+          storage.condition_presets = storage.condition_presets or {}
+          storage.condition_presets[player.index] = storage.condition_presets[player.index] or {}
+          storage.condition_presets[player.index]["inserter:circuit"] = prev_ins_presets
+          storage.condition_presets[player.index]["pump:circuit"] = prev_pump_presets
+
+          v_comb.destroy()
+          v_dec.destroy()
+          v_ins.destroy()
+          v_pump.destroy()
+          v_lamp.destroy()
+          v_arith.destroy()
+          v_unwired.destroy()
+        end
+      end
+
+      -- 3) Hidden/internal helper entities must not contribute signals (while BFS still traverses through them).
+      local real_comb = add({ name = "constant-combinator", position = { 132, 40 } })
+      local real_bridge_target = add({ name = "constant-combinator", position = { 136, 40 } })
+      if real_comb and real_comb.valid and real_bridge_target and real_bridge_target.valid then
+        assert(entity_util.is_hidden_entity(real_comb) == false,
+          "Visible constant-combinator must not be classified as hidden")
+        if prototypes.entity["infinity-pipe"] then
+          local ip = add({ name = "infinity-pipe", position = { 132, 44 } })
+          if ip and ip.valid then
+            assert(entity_util.is_hidden_entity(ip) == false,
+              "Selectable infinity-pipe must not be classified as hidden")
+            ip.destroy()
+          end
+        end
+        if prototypes.entity["loader"] then
+          local ld = add({ name = "loader", position = { 134, 44 } })
+          if ld and ld.valid then
+            assert(entity_util.is_hidden_entity(ld) == false,
+              "Selectable loader must not be classified as hidden")
+            ld.destroy()
+          end
+        end
+        if prototypes.entity["cybersyn2-proxy-chest"] then
+          local pc = add({ name = "cybersyn2-proxy-chest", position = { 136, 44 } })
+          if pc and pc.valid then
+            assert(entity_util.is_hidden_entity(pc) == true,
+              "Zero-selection-box cybersyn2-proxy-chest must be classified as hidden")
+            pc.destroy()
+          end
+        end
+        if prototypes.entity["nullius-mirror-chimney-1"] then
+          local mc = add({ name = "nullius-mirror-chimney-1", position = { 138, 44 } })
+          if mc and mc.valid then
+            assert(entity_util.is_hidden_entity(mc) == false,
+              "Selectable nullius-mirror-chimney-1 must not be classified as hidden")
+            mc.destroy()
+          end
+        end
+
+        local hidden_name = (prototypes.entity["things-constant-combinator-invisible"] and "things-constant-combinator-invisible")
+          or (prototypes.entity["things-decider-combinator-invisible"] and "things-decider-combinator-invisible")
+          or nil
+        if hidden_name and prototypes.virtual_signal and prototypes.virtual_signal["signal-Z"] and prototypes.virtual_signal["signal-Y"] then
+          local h_ent = add({ name = hidden_name, position = { 134, 40 } })
+          if h_ent and h_ent.valid then
+            assert(entity_util.is_hidden_entity(h_ent) == true,
+              "Internal helper entity '" .. hidden_name .. "' must be classified as hidden")
+            if hidden_name == "things-constant-combinator-invisible" then
+              local hcb = h_ent.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+              local hsec = hcb and hcb.get_section(1)
+              if hsec then
+                hsec.set_slot(1, { value = { type = "virtual", name = "signal-Z", quality = "normal", comparator = "=" }, min = 0 })
+              end
+            else
+              local hcb = h_ent.get_or_create_control_behavior() --[[@as LuaDeciderCombinatorControlBehavior?]]
+              if hcb then
+                hcb.add_output({ signal = { type = "virtual", name = "signal-Z" }, copy_count_from_input = false, constant = 1 })
+              end
+            end
+            local tcb = real_bridge_target.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+            local tsec = tcb and tcb.get_section(1)
+            if tsec then
+              tsec.set_slot(1, { value = { type = "virtual", name = "signal-Y", quality = "normal", comparator = "=" }, min = 0 })
+            end
+            wire_red(real_comb, h_ent)
+            wire_red(h_ent, real_bridge_target)
+
+            local rc_cands = context_search.find_candidates(real_comb, "both", 8, 16)
+            local found_z = false
+            local found_y = false
+            for _, c in ipairs(rc_cands) do
+              if c.type == "virtual" and c.name == "signal-Z" then found_z = true end
+              if c.type == "virtual" and c.name == "signal-Y" then found_y = true end
+            end
+            assert(not found_z, "Signals from hidden entity '" .. hidden_name .. "' must NOT appear in candidates")
+            assert(found_y, "BFS must still traverse through hidden entity to reach real combinator signals")
+            h_ent.destroy()
+          end
+        end
+        real_comb.destroy()
+        real_bridge_target.destroy()
+      end
+    end
+
     -- Interactive 32-bit Train Network Mask Editor test on constant combinator.
     if nr_comb and nr_comb.valid and prototypes.virtual_signal and prototypes.virtual_signal["signal-A"] then
       local cb_m = nr_comb.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
@@ -1413,6 +1627,88 @@ local function run_synthetic_suite(stats)
         assert(virt_btn.sprite == "virtual-signal/signal-A",
           "Expected sprite 'virtual-signal/signal-A', got " .. tostring(virt_btn.sprite))
         assert(has_grid_badge(virt_btn), "Expected fewer-clicks-mask-badge corner badge on virtual signal button")
+
+        -- Alt+Click suppression: releasing Alt after Alt+Click on a Fewer Clicks element must not toggle Alt-mode.
+        do
+          local prev_show = player.game_view_settings.show_entity_info
+          local ok_alt, err_alt = pcall(function()
+            -- 1) show_entity_info=true -> Alt+LMB -> simulated Alt-release toggle to false -> restored to true.
+            player.game_view_settings.show_entity_info = true
+            controller.on_gui_click(make_click_event(player.index, virt_btn, defines.mouse_button_type.left, false, false, true))
+            player.game_view_settings.show_entity_info = false
+            controller.on_player_toggled_alt_mode({
+              name = defines.events.on_player_toggled_alt_mode,
+              player_index = player.index,
+              alt_mode = false,
+              tick = game.tick + 5,
+            })
+            assert(player.game_view_settings.show_entity_info == true,
+              "Expected Alt-mode toggle after Alt+Click to be reverted to true")
+
+            -- 2) Subsequent intentional toggle must NOT be eaten.
+            player.game_view_settings.show_entity_info = false
+            controller.on_player_toggled_alt_mode({
+              name = defines.events.on_player_toggled_alt_mode,
+              player_index = player.index,
+              alt_mode = false,
+              tick = game.tick + 6,
+            })
+            assert(player.game_view_settings.show_entity_info == false,
+              "Expected second intentional Alt-mode toggle to stay false")
+
+            -- 3) show_entity_info=false -> two Alt+LMB clicks -> simulated Alt-release toggle to true -> restored to false.
+            controller.on_gui_click(make_click_event(player.index, virt_btn, defines.mouse_button_type.left, false, false, true))
+            controller.on_gui_click(make_click_event(player.index, virt_btn, defines.mouse_button_type.left, false, false, true))
+            player.game_view_settings.show_entity_info = true
+            controller.on_player_toggled_alt_mode({
+              name = defines.events.on_player_toggled_alt_mode,
+              player_index = player.index,
+              alt_mode = true,
+              tick = game.tick + 10,
+            })
+            assert(player.game_view_settings.show_entity_info == false,
+              "Expected Alt-mode toggle after repeated Alt+Clicks to be reverted to false")
+
+            -- 4) Expired suppression window must NOT revert toggle.
+            player.game_view_settings.show_entity_info = true
+            controller.on_gui_click(make_click_event(player.index, virt_btn, defines.mouse_button_type.left, false, false, true))
+            player.game_view_settings.show_entity_info = false
+            controller.on_player_toggled_alt_mode({
+              name = defines.events.on_player_toggled_alt_mode,
+              player_index = player.index,
+              alt_mode = false,
+              tick = game.tick + controller.ALT_SUPPRESS_WINDOW_TICKS + 10,
+            })
+            assert(player.game_view_settings.show_entity_info == false,
+              "Expected expired Alt-mode suppression window not to revert toggle")
+
+            -- 5) Non-Alt click on a Fewer Clicks element clears suppression.
+            player.game_view_settings.show_entity_info = true
+            controller.on_gui_click(make_click_event(player.index, virt_btn, defines.mouse_button_type.left, false, false, true))
+            local mwin_tmp = player.gui.screen[mask_editor.WINDOW_NAME]
+            local b1_tmp = mwin_tmp and mwin_tmp.valid and find_by_name(mwin_tmp, "bit_1") or nil
+            if b1_tmp then
+              controller.on_gui_click(make_click_event(player.index, b1_tmp, defines.mouse_button_type.left, false, false, false))
+              controller.on_gui_click(make_click_event(player.index, b1_tmp, defines.mouse_button_type.left, false, false, false))
+            end
+            player.game_view_settings.show_entity_info = false
+            controller.on_player_toggled_alt_mode({
+              name = defines.events.on_player_toggled_alt_mode,
+              player_index = player.index,
+              alt_mode = false,
+              tick = game.tick + 5,
+            })
+            assert(player.game_view_settings.show_entity_info == false,
+              "Expected non-Alt click to clear Alt-mode suppression")
+          end)
+          player.game_view_settings.show_entity_info = prev_show
+          if storage.suppress_alt_mode then
+            storage.suppress_alt_mode[player.index] = nil
+          end
+          if not ok_alt then
+            error(err_alt)
+          end
+        end
 
         -- Alt+LMB opens mask editor while keeping fewer_clicks_panel open.
         controller.on_gui_click(make_click_event(player.index, virt_btn, defines.mouse_button_type.left, false, false, true))

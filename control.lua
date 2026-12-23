@@ -85,6 +85,11 @@ function(event)
   controller.on_cancel_gui(event)
 end)
 
+script.on_event(defines.events.on_player_toggled_alt_mode, ---@param event EventData.on_player_toggled_alt_mode
+function(event)
+  controller.on_player_toggled_alt_mode(event)
+end)
+
 script.on_event(defines.events.on_player_removed, ---@param event EventData.on_player_removed
 function(event)
   local alerts_checked = state.cleanup_player(event.player_index)

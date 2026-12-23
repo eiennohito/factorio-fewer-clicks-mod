@@ -2,6 +2,7 @@
 -- Purely event-driven (zero on_tick); supports connected entities and partial builds.
 
 local entity_util = require("scripts.common.entity_util")
+local wire_util = require("scripts.common.wire_util")
 local scorer = require("scripts.search.scorer")
 local recipes = require("scripts.search.recipes")
 local extractors = require("scripts.search.extractors")
@@ -245,7 +246,13 @@ function M.find_candidates(entity, mode, radius, max_count, recent_list, opts)
 
   local skip_self = (opts and opts.skip_self_config) == true
   local etype = entity_util.effective_type(entity)
-  local allow_virtual = (etype == "constant-combinator" or etype == "decider-combinator")
+  ---@type boolean|"all"|"wire"
+  local allow_virtual = false
+  if etype == "constant-combinator" or etype == "decider-combinator" or etype == "arithmetic-combinator" then
+    allow_virtual = "all"
+  elseif etype ~= "splitter" and etype ~= "lane-splitter" and wire_util.has_circuit_wire(entity) then
+    allow_virtual = "wire"
+  end
   local add, finalize, has_candidate, candidate_count = scorer.make_collector(mode, max_count, allow_virtual)
   local surface = entity.surface
   local pos = entity.position

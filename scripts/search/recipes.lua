@@ -52,9 +52,11 @@ function M.find_nearby_block_ingredients(entity, radius)
 
   local with_dist = {}
   for _, m in ipairs(machines) do
-    local dx = m.position.x - pos.x
-    local dy = m.position.y - pos.y
-    with_dist[#with_dist + 1] = { ent = m, d2 = dx * dx + dy * dy }
+    if not entity_util.is_hidden_entity(m) then
+      local dx = m.position.x - pos.x
+      local dy = m.position.y - pos.y
+      with_dist[#with_dist + 1] = { ent = m, d2 = dx * dx + dy * dy }
+    end
   end
   table.sort(with_dist, function(a, b) return a.d2 < b.d2 end)
 
@@ -146,9 +148,11 @@ function M.collect_nearby_recipes(entity, radius)
   })
   local with_dist = {}
   for _, m in ipairs(machines) do
-    local dx = m.position.x - pos.x
-    local dy = m.position.y - pos.y
-    with_dist[#with_dist + 1] = { ent = m, d2 = dx * dx + dy * dy }
+    if not entity_util.is_hidden_entity(m) then
+      local dx = m.position.x - pos.x
+      local dy = m.position.y - pos.y
+      with_dist[#with_dist + 1] = { ent = m, d2 = dx * dx + dy * dy }
+    end
   end
   table.sort(with_dist, function(a, b) return a.d2 < b.d2 end)
 

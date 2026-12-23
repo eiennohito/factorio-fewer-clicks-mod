@@ -165,7 +165,7 @@ function M.extract_from_belts_with_neighbours(ent, add, direct_weight, neighbor_
   for _, list in ipairs({ neighbours.inputs, neighbours.outputs }) do
     if list then
       for _, nb in ipairs(list) do
-        if nb and nb.valid then
+        if nb and nb.valid and not entity_util.is_hidden_entity(nb) then
           M.extract_from_belts(nb, add, neighbor_weight, "direct_belt")
           if (nb.type == "splitter" or nb.type == "lane-splitter") and nb.splitter_filter then
             local raw = nb.splitter_filter
@@ -363,7 +363,7 @@ function M.extract_existing_filters(ent, add, weight, context_kind)
 end
 
 function M.extract_from_entity_direct(ent, mode, add, role)
-  if not (ent and ent.valid) then
+  if not (ent and ent.valid) or entity_util.is_hidden_entity(ent) then
     return
   end
   if role == "pickup" then
@@ -384,7 +384,7 @@ function M.extract_from_entity_direct(ent, mode, add, role)
 end
 
 function M.extract_from_entity_area(ent, mode, add, decay)
-  if not (ent and ent.valid) then
+  if not (ent and ent.valid) or entity_util.is_hidden_entity(ent) then
     return
   end
   local rw = W.AREA_RECIPE * decay
@@ -453,7 +453,11 @@ function M.extract_from_circuit_wires(ent, mode, max_count, add, has_candidate, 
               if sig and sig.name then
                 local stype = sig.type or "item"
                 local sname = sig.name
-                if (mode == "both" or stype == mode) and (stype == "item" or stype == "fluid") then
+                if stype == "virtual" then
+                  if has_candidate(stype, sname) then
+                    add(stype, sname, W.HUGE_WIRE_BOOST, "direct_wire", sig.quality)
+                  end
+                elseif (mode == "both" or stype == mode) and (stype == "item" or stype == "fluid") then
                   if has_candidate(stype, sname) then
                     add(stype, sname, W.HUGE_WIRE_BOOST, "direct_wire", sig.quality)
                   elseif top and top_seen and prototypes[stype] and prototypes[stype][sname] then
@@ -529,7 +533,7 @@ function M.extract_from_circuit_network_entities(entity, mode, add)
           end
           local okey = entity_util.entity_key(owner)
           local otype = entity_util.effective_type(owner)
-          if otype ~= "electric-pole" and otype ~= "roboport" and not seen_entities[okey] then
+          if otype ~= "electric-pole" and otype ~= "roboport" and not entity_util.is_hidden_entity(owner) and not seen_entities[okey] then
             seen_entities[okey] = true
             inspected_count = inspected_count + 1
             local hop_decay = 1 / (1 + hops / 4)
